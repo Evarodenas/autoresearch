@@ -119,6 +119,16 @@ git reset HEAD~1 --hard
 
 The agent NEVER leaves the repo dirty between experiments.
 
+> **Keep the log out of the ratchet.** `results.tsv` (and any generated
+> `review.html`) must be git-ignored, because a revert (`git reset --hard` or
+> `git checkout -- .`) will otherwise wipe the experiment row you just wrote. If
+> the workspace has no `.gitignore`, add one before the first experiment:
+> ```bash
+> printf 'results.tsv\nreview.html\n' >> .gitignore
+> ```
+> Equivalently, only ever revert the target artifact (`git checkout -- <target>`)
+> rather than the whole tree. Either way, the log is append-only and survives.
+
 ## Experiment Design Principles
 
 1. **One change per experiment.** Always. No exceptions.

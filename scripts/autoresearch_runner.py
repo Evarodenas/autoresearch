@@ -34,12 +34,34 @@ SUPPORTED_DOMAINS = ["content", "prompt", "code", "model", "custom"]
 # Git helpers
 # ---------------------------------------------------------------------------
 
+def ensure_log_ignored(workdir: str):
+    """Keep the append-only log and generated dashboard out of the git ratchet.
+
+    A revert (`git reset --hard` / `git checkout -- .`) would otherwise wipe the
+    experiment row just written, so results.tsv/review.html must be git-ignored.
+    """
+    gitignore = os.path.join(workdir, ".gitignore")
+    existing = ""
+    if os.path.exists(gitignore):
+        with open(gitignore) as f:
+            existing = f.read()
+    missing = [n for n in ("results.tsv", "review.html") if n not in existing.split()]
+    if missing:
+        with open(gitignore, "a") as f:
+            if existing and not existing.endswith("\n"):
+                f.write("\n")
+            f.write("\n".join(missing) + "\n")
+
+
 def git_init_if_needed(workdir: str):
     """Initialize git repo if not already initialized."""
     if not os.path.exists(os.path.join(workdir, ".git")):
         subprocess.run(["git", "init"], cwd=workdir, capture_output=True)
+        ensure_log_ignored(workdir)
         subprocess.run(["git", "add", "-A"], cwd=workdir, capture_output=True)
         subprocess.run(["git", "commit", "-m", "autoresearch: initial baseline"], cwd=workdir, capture_output=True)
+    else:
+        ensure_log_ignored(workdir)
 
 
 def git_create_branch(workdir: str, branch_name: str):
