@@ -50,7 +50,7 @@ files, two entry points.
 Clone the repo straight into your skills directory:
 
 ```bash
-git clone https://github.com/<you>/autoresearch ~/.claude/skills/autoresearch
+git clone https://github.com/Evarodenas/autoresearch ~/.claude/skills/autoresearch
 ```
 
 That's it. The skill auto-activates when you say things like *"optimize this"*,
@@ -87,7 +87,7 @@ in the `references/` playbooks).
 ## Quickstart (60 seconds)
 
 ```bash
-git clone https://github.com/<you>/autoresearch
+git clone https://github.com/Evarodenas/autoresearch
 cd autoresearch
 pip install -r requirements.txt      # only needs `textstat` for the content demo
 
