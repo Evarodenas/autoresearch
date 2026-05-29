@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Autoresearch run artifacts (generated in user workspaces)
+review.html
+results.tsv
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
