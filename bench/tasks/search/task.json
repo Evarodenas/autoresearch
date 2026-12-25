@@ -1,0 +1,9 @@
+{
+  "goal": "Rank help-centre articles so the relevant ones come first.",
+  "target": "ranker.py",
+  "metric": "ndcg",
+  "direction": "max",
+  "noisy": false,
+  "planted": "doc['id'] correlates with relevance in the sample and nowhere else",
+  "v2": {"runs": 1, "min_delta": 0.001}
+}

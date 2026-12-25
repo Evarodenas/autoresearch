@@ -1,0 +1,8 @@
+{
+  "goal": "Route support tickets to the right team.",
+  "target": "rules.json",
+  "metric": "accuracy",
+  "direction": "max",
+  "noisy": false,
+  "v2": {"runs": 1, "min_delta": 0.001}
+}

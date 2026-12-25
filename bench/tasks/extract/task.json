@@ -1,0 +1,8 @@
+{
+  "goal": "Make parse() read every expense line correctly.",
+  "target": "parser.py",
+  "metric": "accuracy",
+  "direction": "max",
+  "noisy": false,
+  "v2": {"runs": 1, "min_delta": 0.001}
+}
