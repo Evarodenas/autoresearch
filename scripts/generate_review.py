@@ -20,6 +20,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -38,11 +39,10 @@ def read_results(workspace: str) -> list:
         for row in reader:
             # Parse numeric fields
             for field in ["metric_before", "metric_after", "delta", "duration_sec"]:
-                if row.get(field):
-                    try:
-                        row[field] = float(row[field])
-                    except (ValueError, TypeError):
-                        row[field] = None
+                try:
+                    row[field] = float(row[field])
+                except (ValueError, TypeError, KeyError):
+                    row[field] = None  # empty for violations and some crashes
             if row.get("id"):
                 try:
                     row["id"] = int(row["id"])
@@ -61,29 +61,44 @@ def read_program(workspace: str) -> str:
     return ""
 
 
-def compute_stats(results: list) -> dict:
+FAILED = ("crash", "violation", "error")  # "error" is v1's name for a crash
+EXPERIMENTS = ("keep", "discard") + FAILED  # "baseline" and "revert" rows are not experiments
+
+
+def read_direction(program: str) -> str:
+    """'min' or 'max', from the oracle block of a v2 program.md. v1 programs were always max."""
+    match = re.search(r"^\s+direction:\s*['\"]?(min|max)\b", program, re.M)
+    return match.group(1) if match else "max"
+
+
+def compute_stats(results: list, direction: str = "max") -> dict:
     """Compute summary statistics from results."""
     if not results:
         return {}
+    sign = -1 if direction == "min" else 1
 
-    kept = [r for r in results if r.get("outcome") == "keep"]
-    discarded = [r for r in results if r.get("outcome") == "discard"]
-    errors = [r for r in results if r.get("outcome") == "error"]
+    experiments = [r for r in results if r.get("outcome") in EXPERIMENTS]
+    kept = [r for r in experiments if r.get("outcome") == "keep"]
+    discarded = [r for r in experiments if r.get("outcome") == "discard"]
+    errors = [r for r in experiments if r.get("outcome") in FAILED]
 
-    metrics_after = [r["metric_after"] for r in results if r.get("metric_after") is not None]
-    baseline = results[0].get("metric_before") if results else None
-
-    best_metric = max(metrics_after) if metrics_after else baseline
-    worst_metric = min(metrics_after) if metrics_after else baseline
+    baseline = results[0].get("metric_before")
+    # The branch's score after each row: it moves only on the baseline, a keep or a revert.
+    series, current = [], baseline
+    for r in results:
+        if r.get("outcome") in ("baseline", "keep", "revert") and r.get("metric_after") is not None:
+            current = r["metric_after"]
+        series.append(current)
+    best_metric = current
 
     improvement = 0
-    if baseline and best_metric and baseline != 0:
-        improvement = ((best_metric - baseline) / abs(baseline)) * 100
+    if baseline and best_metric is not None:
+        improvement = sign * (best_metric - baseline) / abs(baseline) * 100
 
-    # Top improvements by delta
+    # Top improvements: the largest gains in the metric's own direction
     top_improvements = sorted(
         [r for r in kept if r.get("delta") is not None],
-        key=lambda r: abs(r["delta"]),
+        key=lambda r: sign * r["delta"],
         reverse=True
     )[:5]
 
@@ -92,14 +107,15 @@ def compute_stats(results: list) -> dict:
     avg_duration = sum(durations) / len(durations) if durations else 0
 
     return {
-        "total": len(results),
+        "total": len(experiments),
+        "direction": direction,
+        "series": series,
         "kept": len(kept),
         "discarded": len(discarded),
         "errors": len(errors),
-        "hit_rate": round(len(kept) / len(results) * 100, 1) if results else 0,
+        "hit_rate": round(len(kept) / len(experiments) * 100, 1) if experiments else 0,
         "baseline": baseline,
         "best_metric": best_metric,
-        "worst_metric": worst_metric,
         "improvement_pct": round(improvement, 2),
         "top_improvements": top_improvements,
         "avg_duration_sec": round(avg_duration, 1),
@@ -110,8 +126,9 @@ def compute_stats(results: list) -> dict:
 def generate_html(results: list, stats: dict, program: str, workspace: str) -> str:
     """Generate self-contained HTML dashboard."""
 
-    results_json = json.dumps(results, default=str)
-    stats_json = json.dumps(stats, default=str)
+    # "</" would end the <script> block early: agent-written text must stay data.
+    results_json = json.dumps(results, default=str).replace("</", "<\\/")
+    stats_json = json.dumps(stats, default=str).replace("</", "<\\/")
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -413,7 +430,11 @@ canvas {{ width: 100% !important; height: 100% !important; }}
 
 <script>
 const RESULTS = {results_json};
+const esc = t => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
+
 const STATS = {stats_json};
+const SIGN = STATS.direction === 'min' ? -1 : 1;
+const FAILED = ['crash', 'violation', 'error'];
 
 // Render subtitle
 document.getElementById('subtitle').textContent =
@@ -450,17 +471,15 @@ function drawChart() {{
 
   // Data points: running best metric after each experiment
   const points = [];
-  let best = STATS.baseline || 0;
   RESULTS.forEach((r, i) => {{
-    const val = r.metric_after != null ? parseFloat(r.metric_after) : best;
-    if (r.outcome === 'keep' && val > best) best = val;
-    points.push({{ x: i, y: best, outcome: r.outcome }});
+    if (STATS.series[i] != null) points.push({{ x: i, y: STATS.series[i], outcome: r.outcome }});
   }});
 
   if (points.length < 2) {{ ctx.fillStyle = '#888'; ctx.fillText('Not enough data', W/2 - 40, H/2); return; }}
 
-  const yMin = Math.min(...points.map(p => p.y)) * 0.998;
-  const yMax = Math.max(...points.map(p => p.y)) * 1.002;
+  const lo = Math.min(...points.map(p => p.y)), hi = Math.max(...points.map(p => p.y));
+  const margin = (hi - lo) * 0.05 || Math.abs(hi) * 0.01 || 1;
+  const yMin = lo - margin, yMax = hi + margin;
   const xScale = (W - pad.left - pad.right) / (points.length - 1);
   const yScale = (H - pad.top - pad.bottom) / (yMax - yMin || 1);
 
@@ -495,7 +514,7 @@ function drawChart() {{
     const x = toX(i), y = toY(p.y);
     ctx.beginPath();
     ctx.arc(x, y, p.outcome === 'keep' ? 5 : 3, 0, Math.PI * 2);
-    ctx.fillStyle = p.outcome === 'keep' ? '#22c55e' : p.outcome === 'error' ? '#ef4444' : '#f97316';
+    ctx.fillStyle = p.outcome === 'keep' ? '#22c55e' : FAILED.includes(p.outcome) ? '#ef4444' : '#f97316';
     ctx.fill();
   }});
 
@@ -515,7 +534,7 @@ if (STATS.top_improvements && STATS.top_improvements.length > 0) {{
     const delta = r.delta != null ? (r.delta > 0 ? '+' : '') + parseFloat(r.delta).toFixed(4) : 'N/A';
     topList.innerHTML += `
       <div class="top-item">
-        <div class="hyp">${{r.hypothesis || 'No hypothesis recorded'}}</div>
+        <div class="hyp">${{esc(r.hypothesis) || 'No hypothesis recorded'}}</div>
         <div class="delta">${{delta}}</div>
       </div>`;
   }});
@@ -525,13 +544,9 @@ if (STATS.top_improvements && STATS.top_improvements.length > 0) {{
 
 // Filter tabs
 const filterTabs = document.getElementById('filterTabs');
-const outcomes = ['all', 'keep', 'discard', 'error'];
-const counts = {{
-  all: RESULTS.length,
-  keep: RESULTS.filter(r => r.outcome === 'keep').length,
-  discard: RESULTS.filter(r => r.outcome === 'discard').length,
-  error: RESULTS.filter(r => r.outcome === 'error').length,
-}};
+const outcomes = ['all', 'keep', 'discard', 'crash', 'violation', 'error', 'revert'];
+const counts = {{ all: RESULTS.length }};
+outcomes.slice(1).forEach(o => counts[o] = RESULTS.filter(r => r.outcome === o).length);
 outcomes.forEach(o => {{
   if (o !== 'all' && counts[o] === 0) return;
   filterTabs.innerHTML += `
@@ -564,25 +579,26 @@ function renderExperiments() {{
       ? (parseFloat(r.delta) > 0 ? '+' : '') + parseFloat(r.delta).toFixed(4)
       : 'N/A';
     const deltaClass = r.delta != null
-      ? (parseFloat(r.delta) > 0 ? 'delta-positive' : 'delta-negative')
+      ? (SIGN * parseFloat(r.delta) > 0 ? 'delta-positive' : 'delta-negative')
       : '';
+    const cls = FAILED.includes(r.outcome) ? 'error' : esc(r.outcome);
 
     list.innerHTML += `
-      <div class="experiment-card ${{r.outcome || ''}}" onclick="this.classList.toggle('expanded')">
+      <div class="experiment-card ${{cls}}" onclick="this.classList.toggle('expanded')">
         <div class="card-header">
           <span class="card-id">#${{r.id}}</span>
-          <span class="card-outcome ${{r.outcome || ''}}">${{r.outcome || 'unknown'}}</span>
+          <span class="card-outcome ${{cls}}">${{esc(r.outcome) || 'unknown'}}</span>
         </div>
-        <div class="card-hypothesis">${{r.hypothesis || 'No hypothesis recorded'}}</div>
+        <div class="card-hypothesis">${{esc(r.hypothesis) || 'No hypothesis recorded'}}</div>
         <div class="card-metrics">
           <span>Before: ${{r.metric_before != null ? parseFloat(r.metric_before).toFixed(4) : 'N/A'}}</span>
           <span>After: ${{r.metric_after != null ? parseFloat(r.metric_after).toFixed(4) : 'N/A'}}</span>
           <span class="${{deltaClass}}">Δ ${{delta}}</span>
           ${{r.duration_sec ? '<span>' + parseFloat(r.duration_sec).toFixed(0) + 's</span>' : ''}}
-          ${{r.timestamp ? '<span>' + r.timestamp + '</span>' : ''}}
+          ${{r.timestamp ? '<span>' + esc(r.timestamp) + '</span>' : ''}}
         </div>
         <div class="card-notes">
-          <strong>Notes:</strong> ${{r.notes || 'No notes recorded.'}}<br>
+          <strong>Notes:</strong> ${{esc(r.notes) || 'No notes recorded.'}}<br>
           <em style="color:var(--accent);margin-top:0.5rem;display:inline-block">
             Click to ask Claude about this experiment →
           </em>
@@ -606,8 +622,8 @@ def main():
 
     workspace = os.path.abspath(args.workspace)
     results = read_results(workspace)
-    stats = compute_stats(results)
     program = read_program(workspace)
+    stats = compute_stats(results, read_direction(program))
 
     html = generate_html(results, stats, program, workspace)
 

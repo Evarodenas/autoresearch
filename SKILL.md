@@ -1,259 +1,193 @@
 ---
 name: autoresearch
 description: >-
-  Karpathy's autoresearch: autonomous ratcheting optimization loops for any
-  artifact. A human writes program.md, the agent runs experiments with
-  git-backed keep/revert. Trigger on "optimize this", "make this better",
-  "iterate on", "autoresearch", "loop on this", "A/B test", "find the best
-  version", Karpathy's loop, experiment loops, hill climbing, the ratchet
-  pattern, or program.md workflows. Works across code, prompts, content,
-  models, and configs.
+  Karpathy's autoresearch with an enforced trust boundary: the human writes program.md (oracle,
+  three stops, lanes, frozen files), the agent edits one target and calls the runner, which owns
+  git, measures, keeps or discards, and writes a review packet. Use for optimize, iterate,
+  autoresearch, hill-climb, "find the best version" or program.md requests with a metric a
+  program can compute.
 ---
 
-# Autoresearch Skill
+# Autoresearch
 
-A faithful implementation of Karpathy's autoresearch — a ratcheting git loop
-where the human programs the research organization and the agent runs
-experiments autonomously. Every surviving commit represents a genuine
-improvement. Failed experiments revert cleanly and get logged for context.
+Karpathy: *"You're not touching any of the Python files like you normally would as a researcher.
+Instead, you are programming the `program.md` Markdown files that provide context to the AI agents
+and set up your autonomous research org."* The agent edits one artifact, measures, keeps or
+discards, and never stops to ask. Git history is the memory: every surviving commit is a real
+improvement.
 
-## Core Philosophy
+Three rules make that safe to leave running: **no oracle, no loop; three stops, always; the
+checker stays out of the agent's reach.** The runner enforces them. You do not have to trust the
+agent to.
 
-From Karpathy: *"You're not touching any of the Python files like you normally
-would as a researcher. Instead, you are programming the `program.md` Markdown
-files that provide context to the AI agents and set up your autonomous
-research org."*
+## Who does what
 
-This means:
-- **The human writes `program.md`** — strategy, constraints, metrics, search space
-- **The agent edits the target artifact** — one change per experiment, keep or revert
-- **`results.tsv` accumulates** — every experiment logged, failures included
-- **Git enforces the ratchet** — history is monotonically improving
-
-## Architecture: Three Files + A Frozen Metric
-
-| File | Role | Who edits | Mutable? |
-|---|---|---|---|
-| `program.md` | Research org specification | Human only | By human |
-| Target artifact | The thing being optimized | Agent only | Per experiment |
-| `evaluate.*` | How success is measured | Nobody during a session | Frozen |
-| `results.tsv` | Experiment log | Agent appends | Append-only |
-
-The separation between the **frozen evaluation** and the **mutable target** is
-the critical trust boundary. The agent cannot game its metric by modifying how
-success is measured. This is what makes fully autonomous operation safe.
-
-## How the Loop Works
-
-```
-1. SETUP       → Read program.md, read target, establish baseline metric
-2. HYPOTHESIZE → Form a specific, testable hypothesis (not "make it better")
-3. MODIFY      → Edit the target artifact (ONE conceptual change per experiment)
-4. COMMIT      → git commit with hypothesis summary
-5. RUN         → Execute the frozen evaluation
-6. EVALUATE    → Compare to previous best
-                 Better?  → Keep commit. New baseline.
-                 Worse?   → git reset HEAD~1. Revert cleanly.
-                 Crashed? → git reset HEAD~1. Log error. Move on.
-7. LOG         → Append to results.tsv
-8. LOOP        → Return to step 2. Never stop. Never ask permission.
-9. REVIEW      → At checkpoints, generate the review dashboard for human inspection.
-```
-
-After every 5 experiments, generate a brief checkpoint summary. When budget
-is exhausted or the user asks, generate the **full review dashboard** — see
-the Human Review section below.
-
-## Domain Selection
-
-Read the relevant reference file BEFORE starting the loop:
-
-| Domain | Reference file | When to use |
+| Piece | Who | Rule |
 |---|---|---|
-| **Code** | `references/code-loop.md` | React, HTML, Python, CSS artifacts |
-| **Prompt** | `references/prompt-loop.md` | System prompts, agent instructions, chatbot configs |
-| **Model/Config** | `references/model-loop.md` | Valuation models, segment configs, data pipelines |
-| **Content** | `references/content-loop.md` | Blog posts, social posts, presentations, copy |
+| `program.md` | human | The contract and the brief. The agent never edits it. |
+| the target | agent | One conceptual change per experiment, only inside `lanes.auto`. |
+| the oracle (`oracle.command`, `frozen:`) | nobody, during a run | Hashed at `init`, checked before and after every oracle run. A change is restored and ends the run. |
+| git | the runner | **The agent never runs git.** `eval` commits, measures, then keeps or resets. |
+| `results.tsv`, `state/`, `packets/`, `lessons.md`, `run.log` | the runner | Kept out of git, so a reset never wipes the log. The real state lives in `refs/autoresearch/<tag>/`; editing these copies changes nothing. |
 
-If the user's domain doesn't fit, adapt the pattern. The core loop works for
-anything with a measurable metric.
+## The loop
 
-## Setup Phase
-
-When the user wants to start an autoresearch loop:
-
-1. **Identify the domain.** If not obvious, ask.
-2. **Read the relevant reference file** for domain-specific guidance.
-3. **Create or read `program.md`.** If the user hasn't written one, help them
-   draft it using `examples/program-template.md`. A good program.md includes:
-   - **Goal**: What "better" means, one sentence
-   - **Target artifact**: Path to the file being modified
-   - **Metric**: How improvement is measured (must be quantitative)
-   - **Frozen evaluation**: Path to the immutable evaluation script/function
-   - **Constraints**: What must NOT change
-   - **Search space**: What the agent IS allowed to experiment with
-   - **Budget**: How many experiments per session
-4. **Establish baseline.** Run the evaluation on the current artifact. Record it.
-5. **Initialize `results.tsv`** with header:
-   ```
-   id	timestamp	hypothesis	metric_before	metric_after	delta	outcome	duration_sec	notes
-   ```
-6. **Initialize git.** Every experiment gets a commit. The ratchet needs version control.
-
-## The Ratchet: Git as Memory
-
-Git history becomes the "memory" of the research session — each surviving
-commit is a genuine advance. Use whatever shell/exec capability your runtime
-provides (e.g. Claude Code's `Bash` tool) for git operations.
-
-```bash
-# Before experiment: commit baseline
-git add -A && git commit -m "autoresearch: [hypothesis] | baseline: X"
-
-# After evaluation — if improved:
-git add -A && git commit -m "autoresearch: [hypothesis] | metric: X → Y (+delta)"
-
-# After evaluation — if worse or crashed:
-git reset HEAD~1 --hard
+```
+init  → validate the contract · new branch autoresearch/<tag> · hash frozen files
+        · run the oracle = baseline · results.tsv row 0 · print lessons
+loop  → read the brief, the tail of results.tsv and lessons.md
+        hypothesize ONE change (not "make it better") → edit the target
+        eval --hypothesis "…" --notes "…"
+          runner: stopped? · frozen files intact? · changed paths inside lanes.auto? · commit
+            → oracle (median of `runs`, killed after `timeout_s`)
+            better by ≥ min_delta → with runs > 1, re-measured side by side with the incumbent
+                                    → confirmed: KEEP (new best) · not confirmed: DISCARD
+            within min_delta      → DISCARD, unless --tie-keep "why it is simpler"
+            worse                 → DISCARD → reset to the pre-experiment commit
+            crashed / unreadable  → CRASH   → same reset, reason logged
+            outside the lane      → VIOLATION → edit undone, lesson written
+          → results.tsv row · stop check · a checkpoint line every 5 experiments
+        repeat until a stop fires. Never pause to ask "should I continue?".
+stop  → packet + review.html · any further eval exits 6
 ```
 
-The agent NEVER leaves the repo dirty between experiments.
+Failed diffs are not lost: each one stays under `refs/autoresearch/<tag>/<id>` (`git show <ref>`).
 
-> **Keep the log out of the ratchet.** `results.tsv` (and any generated
-> `review.html`) must be git-ignored, because a revert (`git reset --hard` or
-> `git checkout -- .`) will otherwise wipe the experiment row you just wrote. If
-> the workspace has no `.gitignore`, add one before the first experiment:
-> ```bash
-> printf 'results.tsv\nreview.html\n' >> .gitignore
-> ```
-> Equivalently, only ever revert the target artifact (`git checkout -- <target>`)
-> rather than the whole tree. Either way, the log is append-only and survives.
+**Stops.** All three are required in `program.md`: `max_iterations`, `max_cost_usd` and
+`no_progress_after` (experiments in a row without a keep). Crashes and violations count as
+experiments for both counters. The kill switch: `touch STOP` in the workdir, or `state/<name>.STOP`.
 
-## Experiment Design Principles
+**Noise.** One run and "keep any gain" ratchets on luck. Run `calibrate` first: it measures the
+oracle on the unchanged target and suggests `runs` and `min_delta`. With `runs > 1`, an apparent
+win is measured again against the incumbent on fresh runs in alternating order, and kept only if
+the paired gain still clears `min_delta`. In a simulation (noise sd 1, `min_delta` 0.5, `runs` 3)
+this cut the keep rate for changes that do nothing from 50% to 9%, while still keeping 89% of
+real 2 sd gains.
 
-1. **One change per experiment.** Always. No exceptions.
-2. **Log everything.** Failed experiments prevent retrying dead ends.
-3. **Prefer simpler solutions.** Complexity is where bugs hide (Karpathy).
-4. **Fixed budget per experiment.** No single experiment hogs resources.
-5. **Human edits program.md, agent edits target.** Never cross this boundary.
-6. **Revert cleanly.** Failed experiment = artifact exactly as before.
-7. **Never stop, never ask.** Run until budget exhausted or human intervenes.
+## Commands
 
-## Tool Integration
+```bash
+R="python3 <this skill>/scripts/autoresearch_runner.py --workdir <repo>"
+$R check     --program program.md     # validate the contract; refuses without oracle or stops (exit 2)
+$R calibrate [--runs 5]               # oracle noise on the unchanged target → suggested runs and min_delta
+$R init      --program program.md [--tag nov02]   # clean tree required; the branch must not exist
+$R eval      --hypothesis "…" [--notes "…"] [--cost-usd 0.0] [--tie-keep "why simpler"]
+$R status                             # one summary line, the stops, the lessons
+$R packet                             # write the packet and review.html now
+$R revert    --id N --lesson "…"      # undo a wrong keep: git revert, lesson, re-measure
+```
 
-Read `references/tool-integration.md` for the full picture. The loop only needs
-a handful of capabilities, and every agent runtime exposes them under different
-names:
+Exit codes: **0** normal (keep, discard and crash are all normal outcomes) · **2** refused (bad
+contract, nothing to evaluate, no run) · **3** lane violation or frozen tamper · **4** another
+runner holds the lock · **6** the run has stopped.
 
-| Capability | Claude Code | Generic |
+Setup, once per repo: commit the target, the oracle and `program.md` on a clean tree. Then
+`check` → fix whatever it refuses → `calibrate` → set `runs` and `min_delta` → `init`. Confirm the
+baseline with the human once. After that the loop runs until a stop fires or the human
+interrupts (Karpathy: *"The loop runs until the human interrupts you, period."*).
+
+## program.md: the contract
+
+The frontmatter is validated strictly: unknown keys are refused (prefix your own with `x-`), so a
+misspelt `min_delta` cannot be ignored in silence. The body is the brief, passed to the agent
+as written.
+
+```yaml
+---
+name: draft-explainer            # lowercase slug
+goal: Make draft.md score higher on the content oracle without losing the argument.
+target: draft.md                 # one path or a list; this is lanes.auto unless lanes says otherwise
+oracle:
+  command: "python3 eval_content.py {target}"
+  reads_as: "composite 0-100, higher is better; a proxy for structure and rhythm, not judgement"
+  metric: composite              # key in the JSON the oracle prints
+  direction: max                 # max | min
+  runs: 1                        # median of N runs; noisy oracles (LLM judges, timings) need 3
+  min_delta: 0.5                 # gains smaller than this are ties; calibrate suggests it
+  timeout_s: 600                 # the kill (Karpathy kills at 10 minutes)
+stops:
+  max_iterations: 12
+  max_cost_usd: 2                # 0 means free oracles only
+  no_progress_after: 4
+frozen: [eval_content.py]        # scripts named in oracle.command are frozen even if left out
+protected: ["notes/*"]           # extra never-touch patterns
+lanes:                           # optional; closed beats gated beats auto
+  auto: [draft.md]
+  gated: []
+  closed: [README.md]
+exit: packet                     # packet | pr (the packet then says to push and open a PR)
+lessons: lessons.md
+---
+# Brief: what "better" means, what must not change, what to try
+```
+
+Always protected, whatever the lanes say: `program.md`, `evaluate*`, `tests`, `.gitignore`,
+`.gitattributes`. `examples/program-template.md` is the full template.
+
+**Oracle output.** The last stdout line is a JSON object holding the `metric` key, or a
+Karpathy-style `val_bpb: 1.234567` line. An oracle that spends money adds `cost_usd` to that JSON
+and the runner counts it toward `max_cost_usd`; pass `--cost-usd` for spend the oracle cannot
+see. A non-zero exit or unreadable output is a `crash`. The runner substitutes `{target}` and
+`{workdir}` in `oracle.command` and keeps the last run's output in `run.log`.
+
+## Domain references: read one before the first hypothesis
+
+| Domain | File | Oracle shape |
 |---|---|---|
-| Read/write the target artifact | `Read` / `Write` / `Edit` | any filesystem tool |
-| Run the frozen evaluation | `Bash` | any shell/exec |
-| Git operations | `Bash` | any shell/exec |
-| Live-test a web artifact (optional) | a browser MCP / Playwright | any browser automation |
-| Check latest library docs (optional) | a docs MCP / web search | any docs lookup |
+| Code | `references/code-loop.md` | tests as a gate, then size or speed; equal score with less code is a win |
+| Prompt | `references/prompt-loop.md` | a fixed test battery and an LLM judge at temperature 0, `runs: 3`, `min_delta` from `calibrate` |
+| Model / config | `references/model-loop.md` | a backtest, with a held-out set the loop never sees |
+| Content | `references/content-loop.md` | text proxies that resist padding, with the human deciding in the packet |
 
-If your runtime exposes these as MCP tools, load their schemas before use.
-Nothing in the core loop depends on a specific vendor — only on "read a file",
-"run a command", and "commit to git".
+Anything with a metric a program can compute fits. Anything without one is not a loop yet: write
+the oracle first. That is the human's job, and the most important edit of the run.
 
-## Reporting
+## Experiment design
 
-After completing experiments or when the user checks in:
+1. **One change per experiment.** Two changes means no attribution.
+2. **Specific hypotheses.** "A hook of 25 words or fewer raises readability", not "improve the hook".
+3. **Never retry a discarded or crashed hypothesis.** `results.tsv` is the memory: read it first.
+   The runner refuses to measure a version it has already measured.
+4. **Simpler is better.** A tiny gain that adds ugly code is not worth keeping. Equal score with
+   less code is: say so with `--tie-keep`. A tie kept as simpler never lowers the bar.
+5. **Structural before micro.** The first experiments move the metric most. Binary-search a
+   parameter only once the direction is known.
+6. **A crash from a typo: fix it and re-run. A crash from the idea: log it and move on.** After
+   three failed fixes, drop the idea.
+7. **Obey `lessons.md`.** One constraint per past correction. The runner writes one on every
+   violation; the human adds one with `revert --id N --lesson "…"` whenever a keep was wrong.
 
-```markdown
-## Autoresearch Report — {domain} | {date}
+## The packet
 
-### Overview
-- Experiments run: {N}
-- Improvements found: {M} ({M/N}% hit rate)
-- Best metric: {value} (baseline: {baseline}, improvement: {delta}%)
+`packets/<YYYY-WW>-<name>.md` turns the score into a decision:
 
-### Top improvements (ranked by impact)
-1. {hypothesis} — metric improved by {delta}
-2. {hypothesis} — metric improved by {delta}
+- **Auto lane:** what was kept, one commit each. `git revert <sha>` undoes one.
+- **Decision lane:** ship the branch or drop it; `revert --id N` for a wrong keep; the discards
+  worth a second look.
+- **Program lane:** where the score can and cannot move. No progress means the brief is the
+  bottleneck; zero keeps means check the oracle; still climbing at the cap means raise it.
+- **Closed:** `program.md`, the oracle, tests and the log. Never, at any score.
 
-### Failed experiments worth noting
-- {hypothesis} — {why it failed, what was learned}
+`review.html` (from `scripts/generate_review.py`) shows the same run: the branch's score over
+time, filterable experiment cards and the top improvements.
 
-### Patterns emerging
-- {observation about what works}
+After the packet, give the human: which hypothesis families worked, anomaly flags (gains under
+twice `min_delta`, seed-like changes), an overfitting check (gains that only appear on one slice
+of the oracle's data), next-batch hypotheses, and the decision: continue, branch, edit
+`program.md`, or ship.
 
-### Recommended next experiments
-1. {hypothesis based on patterns}
-```
+## Limits
 
-Export the report to whatever format your runtime supports (Markdown,
-Word/`docx`, slides, spreadsheet, PDF). The `scripts/generate_review.py` helper
-produces a self-contained HTML dashboard with zero dependencies.
+This is an integrity check, not a sandbox. A process that writes to `.git` directly can defeat
+it. Run the loop in a dedicated clone or worktree, with your runtime's permissions restricted to
+the workdir. macOS and Linux only (on Windows, use WSL).
 
-## Human Review Dashboard
+## Advanced patterns
 
-Read `references/review-dashboard.md` for full implementation details.
-
-The review dashboard is how the human inspects, understands, and discusses
-autoresearch results. It is NOT optional — generate it at every checkpoint.
-
-### When to generate:
-- **After every batch** (budget in program.md exhausted)
-- **When the user asks** ("show me results", "how's it going", "what happened")
-- **Every 5 experiments** as a checkpoint
-- **Before deciding** whether to continue, branch, or stop
-
-### What it shows:
-1. **Stats bar** — total experiments, kept, hit rate, baseline → best, improvement %
-2. **Metric progression chart** — running best metric over time, color-coded dots
-   (green = keep, orange = discard, red = error)
-3. **Top improvements** — ranked by absolute delta with hypothesis text
-4. **Experiment cards** — filterable by outcome, expandable with full notes
-5. **Explainability** — for each experiment: the hypothesis, the reasoning, what
-   changed, what was measured, and WHY it worked or didn't
-
-### Two rendering modes:
-
-**Inline artifact** — if your runtime can render React/HTML inline (e.g. in a
-chat UI), generate a dashboard component with a chart and per-experiment cards.
-
-**Static HTML file** — for sharing or reviewing outside the conversation:
-```bash
-python scripts/generate_review.py <workspace-path> --static <output-path>/review.html
-```
-
-### After the review, always provide:
-
-1. **Pattern analysis** — what types of changes work? What doesn't?
-2. **Anomaly flags** — anything suspicious (seed changes, noise vs signal)?
-3. **Overfitting check** — are gains real or gaming the eval?
-4. **Next batch recommendations** — concrete hypotheses based on patterns
-5. **Decision prompt** — should we: continue, branch, update program.md, or ship?
-
-The review is where the conversation continues. The user can ask about any
-experiment, challenge the agent's reasoning, request deeper analysis of a
-specific finding, or redirect the next batch based on what they see.
-
-## Advanced Patterns
-
-### Branching Experiments
-When two promising directions emerge:
-```bash
-git checkout -b autoresearch/direction-a
-git checkout -b autoresearch/direction-b
-# Run experiments independently, merge winner
-```
-
-### Prompt Tournament
-3+ variants → full test battery on each → rank → hybridize top 2 → evaluate → winner is new baseline.
-
-### Deploy-and-Test
-For web artifacts, deploy a preview for each experiment (any host/preview
-service), then test the live URL with browser automation. Real-world
-conditions beat local testing.
-
-### Meta-Autoresearch
-`program.md` itself can be autoresearched. Write a meta-program.md that
-optimizes program.md for fastest research progress.
-
-### Skill / Prompt Optimization
-Use the prompt loop to autoresearch a skill's `SKILL.md` description or any
-system prompt for better triggering accuracy — the frozen eval is a trigger-rate
-or response-quality battery (see `references/prompt-loop.md`).
+- **Branching.** Two promising directions: `init --tag nov02-a` and `init --tag nov02-b`, each in
+  its own worktree (the lock is per workdir), then merge the winner.
+- **Prompt tournament.** Three or more variants, the full battery on each, hybridize the top two.
+- **Meta-autoresearch.** `program.md` itself as the target; the oracle is keeps per experiment
+  over a fixed batch.
+- **Skill optimization.** A SKILL.md description as the target, with a trigger-rate battery as
+  the oracle.
