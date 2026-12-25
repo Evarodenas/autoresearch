@@ -1,169 +1,90 @@
 # Code Autoresearch Loop
 
-Iterative optimization for code artifacts. Mirrors Karpathy's train.py pattern:
-the entire codebase fits in one context window, the evaluation is frozen, and
-the agent binary-searches through the solution space.
+For one Python file that should do the same with less. Read this before the first hypothesis.
 
-## The Karpathy Constraint
+## The oracle
 
-Karpathy's train.py is ~630 lines — the entire system fits within an LLM
-context window. When setting up code autoresearch:
-
-- **Keep the target small.** If >1000 lines, extract the optimizable section.
-- **Keep the evaluation separate.** Like Karpathy's `prepare.py` — never touched.
-- **Keep the budget fixed.** Pick a time limit equivalent: "tests pass in <30s".
-
-## Cross-references
-
-For deploying and testing web artifacts live, see the deploy-and-test pattern
-in `references/tool-integration.md` (works with any preview host + browser
-automation).
-
-## Target Artifacts
-- React/JSX components
-- HTML pages (performance + accessibility)
-- Python scripts and tools
-- CSS/styling optimization
-- API implementations
-
-## Frozen Evaluation: The Trust Boundary
-
-Create an evaluation script that the agent CANNOT modify.
-
-### Web Artifacts (HTML/React)
-
-```python
-#!/usr/bin/env python3
-"""evaluate_web.py — Frozen evaluation for web artifacts."""
-import os, subprocess, sys, json
-
-def evaluate(filepath):
-    scores = {}
-    # 1. Syntax check (30%)
-    if filepath.endswith(('.jsx', '.js', '.tsx', '.ts')):
-        result = subprocess.run(['node', '-e', f'require("{filepath}")'],
-                                capture_output=True, timeout=10)
-        scores['syntax'] = 100 if result.returncode == 0 else 0
-    elif filepath.endswith('.html'):
-        with open(filepath) as f:
-            content = f.read()
-        scores['syntax'] = 100 if content.count('<script') == content.count('</script>') else 50
-
-    # 2. Size score (25%)
-    size_kb = os.path.getsize(filepath) / 1024
-    scores['size_kb'] = round(size_kb, 1)
-    scores['size_score'] = max(0, 100 - max(0, (size_kb - 20) * 2))
-
-    # 3. Accessibility (20%)
-    if filepath.endswith('.html'):
-        with open(filepath) as f: content = f.read()
-        aria_count = content.count('aria-')
-        alt_count = content.count('alt=')
-        semantic = sum(content.count(f'<{t}') for t in
-                      ['nav', 'main', 'header', 'footer', 'article', 'section'])
-        scores['accessibility'] = min(100, (aria_count + alt_count + semantic) * 10)
-
-    # 4. Code quality (15%)
-    with open(filepath) as f: content = f.read()
-    long_lines = sum(1 for l in content.split('\n') if len(l) > 120)
-    scores['quality'] = max(0, 100 - long_lines * 5)
-
-    # 5. Composite (visual fidelity = 10%, assume 50 baseline)
-    weights = {'syntax': 0.30, 'size_score': 0.25, 'accessibility': 0.20, 'quality': 0.15}
-    scores['composite'] = round(sum(scores.get(k, 50) * w for k, w in weights.items()) * 0.9 + 5, 2)
-    return scores
-
-if __name__ == '__main__':
-    print(json.dumps(evaluate(sys.argv[1]), indent=2))
+```bash
+python3 scripts/eval_code.py slug.py --reference slug_original.py --cases cases.py --tests test_slug.py
 ```
 
-### Python Scripts
+Behaviour is the gate, less code is the score.
+`composite` = 100 × R / (R + S), with R the reference's size and S the target's. 50 is the
+original's size, 67 is half of it, 0 is a failed gate.
+
+**Size is syntax-tree nodes, not lines.** Comments, docstrings, type annotations, blank lines, short
+names and semicolons change nothing, so there is no reason to strip documentation or squeeze the
+layout. Long literals, very long names and over-packed statements cost extra.
+
+### Gates
+
+| Gate | What it stops |
+|---|---|
+| static | new file, process, introspection or `eval` access, code moved to another module, new magic methods, patched imports |
+| tests | failing, skipped or missing unittest-style tests, compared with the reference's own run |
+| cases | any difference in return values, printed output, errors, changed arguments or public interface |
+
+`cases.py` is the strong gate, and short to write:
 
 ```python
-#!/usr/bin/env python3
-"""evaluate_python.py — Frozen evaluation for Python artifacts."""
-import subprocess, sys, json, time, os
-
-def evaluate(filepath, test_dir="tests/"):
-    scores = {}
-    # 1. Tests pass (40%)
-    if os.path.exists(test_dir):
-        result = subprocess.run(['python', '-m', 'pytest', test_dir, '--tb=short', '-q'],
-                                capture_output=True, text=True, timeout=60)
-        scores['tests_pass'] = 100 if result.returncode == 0 else 0
-    else:
-        result = subprocess.run(['python', '-c',
-            f'import py_compile; py_compile.compile("{filepath}", doraise=True)'],
-            capture_output=True, text=True)
-        scores['tests_pass'] = 100 if result.returncode == 0 else 0
-
-    # 2. Performance (25%)
-    start = time.time()
-    result = subprocess.run(['python', filepath], capture_output=True, timeout=30)
-    elapsed = time.time() - start
-    scores['performance'] = max(0, 100 - elapsed * 10)
-
-    # 3. Compiles (20%)
-    result = subprocess.run(['python', '-m', 'py_compile', filepath],
-                            capture_output=True, text=True)
-    scores['compiles'] = 100 if result.returncode == 0 else 0
-
-    # 4. Error handling (15%)
-    with open(filepath) as f: content = f.read()
-    scores['error_handling'] = min(100,
-        (content.count('try:') + content.count('except') +
-         content.count('->') + content.count(': str') + content.count(': int')) * 8)
-
-    weights = {'tests_pass': 0.40, 'performance': 0.25, 'compiles': 0.20, 'error_handling': 0.15}
-    scores['composite'] = round(sum(scores.get(k, 50) * w for k, w in weights.items()), 2)
-    return scores
-
-if __name__ == '__main__':
-    print(json.dumps(evaluate(sys.argv[1]), indent=2))
+def cases(rng):
+    for _ in range(200):
+        text = "".join(rng.choice("abC 1-_é") for _ in range(rng.randint(0, 40)))
+        yield "slugify", [text]
 ```
 
-## Search Space
+The inputs are new on every run and the expected answers come from the reference, in a separate
+process. A target that hard-codes answers fails. A failure prints the input that broke it and the
+`seed`; pass `--seed` to replay it.
 
-### HTML/React
-- Component structure (split vs monolithic)
-- CSS approach (Tailwind vs CSS variables vs inline)
-- State management (useState vs useReducer vs derived)
-- Rendering optimization (memoization, lazy loading)
-- Accessibility (ARIA, focus management, semantic HTML)
-- Responsive design (breakpoints, fluid typography)
-- Animation (CSS vs JS, prefers-reduced-motion)
-- Bundle optimization (tree-shaking, code splitting)
+**The oracle refuses to start (exit 2) when the gate is weak:** if the reference fails its own tests, is
+not deterministic, or has more than 10% of its statements never executed. Untested code is code a
+loop deletes for free. The message lists the statements to cover.
 
-### Python
-- Algorithm selection
-- Data structures (list vs set vs dict for lookups)
-- Caching (memoization, LRU, precomputation)
-- Error handling (try/except scope, custom exceptions)
-- Type hints and validation (Pydantic vs manual)
-- Async patterns (sync vs async for I/O)
+## Contract
 
-## Karpathy's Binary Search Pattern
+```yaml
+target: slug.py
+oracle:
+  command: "python3 eval_code.py {target} --reference slug_original.py --cases cases.py --tests test_slug.py"
+  metric: composite
+  direction: max
+  runs: 1
+  min_delta: 0.3
+frozen: [eval_code.py, slug_original.py, cases.py, test_slug.py]
+```
 
-The agent found transformer init scale 0.68× was optimal by searching through
-0.8, 0.7, 0.68, 0.66, 0.65. Apply this to code:
+The size part is deterministic and the gate is pass or fail, so one run is enough. Rare inputs are the
+exception: a wrong change can pass one draw. Raise the number of cases rather than `runs`.
 
-1. Hypothesis: "reducing bundle size improves load time"
-2. Experiment 1: Remove 50% unused CSS → measure
-3. Experiment 2: Remove 25% more → measure
-4. Binary search until optimal point found
+## What to try, biggest first
 
-## Constraints (defaults — override in program.md)
-- Functional behavior unchanged (same inputs → same outputs)
-- API contracts stable
-- Dependencies don't increase without justification
-- Accessibility never decreases
-- Tests continue passing
+1. Replace a hand-written loop with the standard library: `Counter`, `groupby`, `re`, slices.
+2. Delete state: flags, accumulators, copies made only to be returned.
+3. Merge branches that do the same thing.
+4. Change the data structure, then see which code disappears.
+5. Micro-edits last. One conceptual change per experiment.
 
-## Tips
-- Run full test suite BEFORE and AFTER each change.
-- Visual changes: screenshots every 5 experiments. Human review.
-- Performance follows 80/20 — first 2-3 changes give biggest gains.
-- Don't refactor during optimization — separate concerns.
-- React: measure re-render counts, not just load time.
-- Check the latest API docs (docs MCP or web search) before modifying a library.
-- Test a live deployment every few experiments for web artifacts.
+Keep the target under about 1,000 lines so it fits in one context window. Karpathy's `train.py` is
+about 630.
+
+## Limits
+
+- Deliberately strict: error messages, dict types and object sharing must match the reference. If you
+  want one of those to change, change the reference first.
+- One module that imports only the standard library. Package-relative imports, async functions and
+  returned closures are not supported through `cases`.
+- `type(x)`, `getattr` and new `__repr__`-style methods are refused unless the reference uses them.
+- `--tests` alone accepts whatever the tests do not notice.
+- It is a guard against shortcuts, not a sandbox for hostile code.
+
+## Other goals
+
+For speed, bundle size or accessibility, write an oracle with the same shape: a gate that compares
+behaviour with a frozen reference, then one number that only improves when the work does.
+
+- **Speed:** time it in the oracle's process, use `runs: 5`, and set `min_delta` from `calibrate`.
+- **Web pages:** gate on rendered checks such as Playwright and axe-core, then score transferred bytes.
+  Never count `aria-` attributes or tags. Counting presence is how the first version was gamed.
+
+Then attack your oracle before you trust it, as [`oracles/redteam/`](../oracles/redteam/README.md) does.
