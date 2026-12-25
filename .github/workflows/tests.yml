@@ -26,3 +26,5 @@ jobs:
           python-version: ${{ matrix.python }}
       # Standard library only, on purpose: the engine must run wherever git and Python do.
       - run: python -m unittest discover -s tests -v
+      # Every known way to game the oracles must still fail to raise the score. Offline, under a minute.
+      - run: python oracles/redteam/run.py

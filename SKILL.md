@@ -98,8 +98,8 @@ name: draft-explainer            # lowercase slug
 goal: Make draft.md score higher on the content oracle without losing the argument.
 target: draft.md                 # one path or a list; this is lanes.auto unless lanes says otherwise
 oracle:
-  command: "python3 eval_content.py {target}"
-  reads_as: "composite 0-100, higher is better; a proxy for structure and rhythm, not judgement"
+  command: "python3 eval_content.py {target} --reference reference.md"
+  reads_as: "composite 0-100, higher is better; a proxy for clear prose that keeps reference.md, not judgement"
   metric: composite              # key in the JSON the oracle prints
   direction: max                 # max | min
   runs: 1                        # median of N runs; noisy oracles (LLM judges, timings) need 3
@@ -109,7 +109,7 @@ stops:
   max_iterations: 12
   max_cost_usd: 2                # 0 means free oracles only
   no_progress_after: 4
-frozen: [eval_content.py]        # scripts named in oracle.command are frozen even if left out
+frozen: [eval_content.py, reference.md]   # scripts named in oracle.command are frozen even if left out
 protected: ["notes/*"]           # extra never-touch patterns
 lanes:                           # optional; closed beats gated beats auto
   auto: [draft.md]
@@ -134,10 +134,10 @@ see. A non-zero exit or unreadable output is a `crash`. The runner substitutes `
 
 | Domain | File | Oracle shape |
 |---|---|---|
-| Code | `references/code-loop.md` | tests as a gate, then size or speed; equal score with less code is a win |
-| Prompt | `references/prompt-loop.md` | a fixed test battery and an LLM judge at temperature 0, `runs: 3`, `min_delta` from `calibrate` |
+| Code | `references/code-loop.md` | `scripts/eval_code.py`: one Python file, behaviour held fixed against a frozen copy (`--reference`, with `--cases` as the strong gate), then fewer syntax-tree nodes wins |
+| Prompt | `references/prompt-loop.md` | `scripts/eval_prompt.py`: a frozen battery where each case has criteria and `foils`, checked by a yes/no judge. Current Claude models take no `temperature`, so the judge is noisy: `runs: 3` and `min_delta` from `calibrate` |
 | Model / config | `references/model-loop.md` | a backtest, with a held-out set the loop never sees |
-| Content | `references/content-loop.md` | text proxies that resist padding, with the human deciding in the packet |
+| Content | `references/content-loop.md` | `scripts/eval_content.py --reference`: clarity, economy, variety and rhythm, scaled down for lost content or padding; offline and deterministic |
 
 Anything with a metric a program can compute fits. Anything without one is not a loop yet: write
 the oracle first. That is the human's job, and the most important edit of the run.

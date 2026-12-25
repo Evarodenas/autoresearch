@@ -45,6 +45,12 @@ In a simulation of the keep rule (noise sd 1, `min_delta` 0.5, three runs), the 
 the share of do-nothing changes that get kept from 50% to 9%, and still kept 89% of real gains of
 2 sd.
 
+The runner keeps the oracle fixed; the oracles here are also built to resist gaming. Appending
+"Why? Why not? Really? Ready? Try this." and two one-letter paragraphs to the quickstart draft
+raised v1's content score by 22 points. The new oracle scores the same edit 12.8 points lower.
+[`oracles/redteam/`](oracles/redteam/) runs 91 known gaming moves against the content, code and
+prompt oracles in CI, and fails the build if any of them raises a score.
+
 ## Quickstart
 
 Python 3.9+ and git. No other dependencies. macOS or Linux.
@@ -60,7 +66,8 @@ $R calibrate                      # how noisy is the oracle?
 $R init --program program.md      # new branch, frozen hashes, baseline
 ```
 
-Then tell your agent: *"autoresearch draft.md using program.md"*. It edits `draft.md` and calls
+`init` prints a baseline composite of 67.71. Then tell your agent: *"autoresearch draft.md using
+program.md"*. It edits `draft.md` and calls
 `$R eval --hypothesis "…"` after each change. When a stop fires, read the packet in `packets/`
 and open `review.html`.
 
@@ -96,7 +103,7 @@ name: draft-explainer
 goal: Make draft.md score higher on the content oracle without losing the argument.
 target: draft.md
 oracle:
-  command: "python3 eval_content.py {target}"
+  command: "python3 eval_content.py {target} --reference reference.md"
   metric: composite
   direction: max
   runs: 1
@@ -105,7 +112,7 @@ stops:
   max_iterations: 12
   max_cost_usd: 0
   no_progress_after: 4
-frozen: [eval_content.py]
+frozen: [eval_content.py, reference.md]
 ---
 # Brief: what better means, what must not change, what to try
 ```
@@ -117,10 +124,10 @@ in [`SKILL.md`](SKILL.md).
 
 | Domain | Playbook | Good for |
 |---|---|---|
-| Code | [`code-loop.md`](references/code-loop.md) | speed, size and accessibility, with tests as a gate |
-| Prompt | [`prompt-loop.md`](references/prompt-loop.md) | system prompts, agent instructions, skill descriptions |
+| Code | [`code-loop.md`](references/code-loop.md) | shrinking one Python file while its behaviour stays identical, checked on fresh random inputs |
+| Prompt | [`prompt-loop.md`](references/prompt-loop.md) | system prompts and agent instructions, scored on a frozen battery with a yes/no judge |
 | Model / config | [`model-loop.md`](references/model-loop.md) | scoring weights and pipeline configs, backtested on a held-out set |
-| Content | [`content-loop.md`](references/content-loop.md) | posts, copy and scripts |
+| Content | [`content-loop.md`](references/content-loop.md) | explainers, posts and copy in English, offline and deterministic |
 
 ## Are the gains real?
 
