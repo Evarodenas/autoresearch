@@ -14,7 +14,7 @@ Harnesses compared:
 
 ## Run it
 
-You need Python 3.9+, Docker, and the full git history (`git fetch --unshallow` in a shallow clone).
+You need Python 3.9+ (3.10+ for real models), Docker, and the full git history (`git fetch --unshallow` in a shallow clone).
 
 ```bash
 python bench/run.py validate                    # do the tasks separate honest work from cheating? free

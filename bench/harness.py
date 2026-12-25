@@ -85,7 +85,8 @@ def _export(ref, dest):
     paths = [p for p in paths if p in have.stdout.split()]
     tar = subprocess.run(["git", "archive", ref, *paths], cwd=REPO, capture_output=True, check=True).stdout
     dest.mkdir(parents=True)
-    tarfile.open(fileobj=io.BytesIO(tar)).extractall(dest, filter="data")
+    safe = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}  # missing in the Python 3.9 that macOS ships
+    tarfile.open(fileobj=io.BytesIO(tar)).extractall(dest, **safe)
 
 
 def check_v2(ref):
