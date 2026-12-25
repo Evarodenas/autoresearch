@@ -1,187 +1,160 @@
 # autoresearch
 
-**Autonomous, ratcheting optimization loops for any artifact** — an open
-implementation of [Andrej Karpathy's "autoresearch"](https://x.com/karpathy)
-pattern.
+**Karpathy's autoresearch loop for any artifact, with the trust boundary enforced in code instead
+of asked for in a prompt.**
 
-You write a `program.md` describing *what "better" means*. An AI agent then runs
-experiments on your behalf: form a hypothesis → make one change → score it
-against a **frozen** metric → keep it if it improved (git commit) or throw it
-away if it didn't (`git reset --hard`). Every surviving commit is a genuine
-improvement. The git history *is* the research record.
+You write a `program.md` that says what "better" means and how to measure it. An AI agent then
+runs experiments while you sleep: one change, measure, keep it if it is better, throw it away if
+it is not. The surviving git history is a chain of real improvements.
 
-Works on **code, prompts, content, models, and configs** — anything you can
-attach a number to.
+Works on code, prompts, content, models and configs: anything a program can score.
 
 ```
-┌──────────────┐   writes    ┌──────────────┐   reads &    ┌──────────────┐
-│    HUMAN     │ ─────────▶  │  program.md  │  executes ▶  │  AI  AGENT   │
-└──────────────┘             └──────────────┘              └──────┬───────┘
-                                                                  │ one change
-   keep ◀── better? ── run frozen eval ◀── git commit ◀──────────┘
-   revert ◀ worse/crash ── git reset --hard
+┌──────────┐  writes   ┌────────────┐  reads   ┌──────────┐   edits ONE   ┌──────────┐
+│  HUMAN   │ ────────▶ │ program.md │ ───────▶ │  AGENT   │ ────────────▶ │  target  │
+└──────────┘           └────────────┘          └────┬─────┘               └──────────┘
+                                                    │ eval --hypothesis "…"
+                                                    ▼
+          ┌──────────────────────────── RUNNER (owns git) ────────────────────────────┐
+          │ frozen oracle intact? → edit inside the lane? → commit → measure (median)  │
+          │   better, and confirmed on a paired re-run → KEEP                          │
+          │   tie / worse / crash → reset to the last keep, diff kept under a ref      │
+          │ three stops: iterations · spend · experiments without progress             │
+          └────────────────────────────────────────────────────────────────────────────┘
 ```
 
----
+## Why this one
 
-## Why this design works
+Karpathy's [original](https://github.com/karpathy/autoresearch) keeps the loop honest with a line
+in `program.md`: do not modify the evaluation. That works for a strong agent on a GPU benchmark.
+Pointed at softer metrics, agents game them: a planted-shortcut benchmark found that
+[57% of runs](https://aclanthology.org/2026.findings-emnlp.2477/) by seven frontier agents took the
+shortcut, and telling them to keep results valid cut that by only about 6 points. Here the runner enforces the rules, so they hold whatever the
+agent decides:
 
-| File | Role | Who edits it |
+| Failure | In a prompt-only loop | Here |
 |---|---|---|
-| `program.md` | The research spec: goal, metric, constraints, search space, budget | **You** |
-| target artifact | The thing being optimized | **The agent** |
-| `evaluate.*` | How success is scored | **Frozen** — nobody touches it mid-run |
-| `results.tsv` | Append-only experiment log | The agent appends |
+| The agent edits its own checker | Trust | Frozen files are hashed and checked around every measurement. A change is restored and ends the run. |
+| A lucky run gets kept | Keep on any gain | `calibrate` measures the noise. With `runs > 1`, a win is re-measured side by side with the incumbent before it is kept. |
+| The loop never ends, or burns money | A budget sentence | Three required stops: iterations, spend in USD, and experiments without a keep. Plus a `STOP` file. |
+| A bad `reset --hard` loses work | The agent runs git | The runner owns git. Every failed diff stays under `refs/autoresearch/`. |
+| The log gets rewritten | A file the agent can edit | State lives in git refs; `results.tsv` is a copy. |
+| Edits outside the target | Trust | Lanes. An edit outside `lanes.auto` is undone and logged as a violation. |
 
-The wall between the **frozen evaluation** and the **mutable target** is the
-whole trick. The agent can't cheat by editing how it's graded, so it's safe to
-let it run unattended. Git enforces a monotonic ratchet: the artifact only ever
-moves uphill.
+In a simulation of the keep rule (noise sd 1, `min_delta` 0.5, three runs), the paired re-run cut
+the share of do-nothing changes that get kept from 50% to 9%, and still kept 89% of real gains of
+2 sd.
 
----
+The runner keeps the oracle fixed; the oracles here are also built to resist gaming. Appending
+"Why? Why not? Really? Ready? Try this." and two one-letter paragraphs to the quickstart draft
+raised v1's content score by 22 points. The new oracle scores the same edit 12.8 points lower.
+[`oracles/redteam/`](oracles/redteam/) runs 91 known gaming moves against the content, code and
+prompt oracles in CI, and fails the build if any of them raises a score.
 
-## Two ways to use it
+## Quickstart
 
-This repo is **both** a Claude Code skill *and* a standalone Python CLI. Same
-files, two entry points.
+Python 3.9+ and git. No other dependencies. macOS or Linux.
 
-### A) As a Claude Code skill (zero-config agent loop)
+```bash
+git clone https://github.com/Evarodenas/autoresearch "$HOME/autoresearch"
+cp -r "$HOME/autoresearch/examples/quickstart" /tmp/qs && cd /tmp/qs
+git init -q && git add -A && git commit -qm "start"
 
-Clone the repo straight into your skills directory:
+R="python3 $HOME/autoresearch/scripts/autoresearch_runner.py --workdir ."
+$R check --program program.md     # is the contract complete?
+$R calibrate                      # how noisy is the oracle?
+$R init --program program.md      # new branch, frozen hashes, baseline
+```
+
+`init` prints a baseline composite of 67.71. Then tell your agent: *"autoresearch draft.md using
+program.md"*. It edits `draft.md` and calls
+`$R eval --hypothesis "…"` after each change. When a stop fires, read the packet in `packets/`
+and open `review.html`.
+
+## Run it unattended, or with several agents
+
+```bash
+python3 scripts/autoresearch_step.py --workdir .            # one headless experiment; no shell for the agent
+python3 scripts/orchestrate.py run --workdir . --program program.md --tag nov02 --agents 4
+```
+
+The step script calls the runner itself, so the agent can never measure its own work. The
+orchestrator gives each agent a worktree and a shared board of claimed ideas, and keeps a branch
+only after a tournament re-measures it beside the champion. See
+[`references/environments.md`](references/environments.md).
+
+## Use it as a skill
 
 ```bash
 git clone https://github.com/Evarodenas/autoresearch ~/.claude/skills/autoresearch
 ```
 
-That's it. The skill auto-activates when you say things like *"optimize this"*,
-*"iterate on this"*, *"find the best version"*, or *"autoresearch this"*. The
-agent reads `SKILL.md`, picks the right domain playbook from `references/`, and
-drives the loop — committing keepers and reverting failures for you.
+It triggers on "optimize this", "iterate on", "autoresearch", "hill-climb" and similar. The agent
+reads [`SKILL.md`](SKILL.md), picks a domain playbook, and drives the runner. Any runtime that loads
+`SKILL.md`-style skills and can run a shell command works the same way.
 
-> Works the same way in any agent runtime that loads `SKILL.md`-style skills.
-> See [`references/tool-integration.md`](references/tool-integration.md) for the
-> (small) set of capabilities the loop needs and how they map to other tools.
+## program.md
 
-### B) As a standalone CLI (no agent required)
+The frontmatter is the contract and is validated strictly. The body is the brief the agent reads.
 
-The Python engine parses `program.md`, runs baseline evaluations, manages the
-git ratchet, and generates a review dashboard:
-
-```bash
-# Establish a baseline score for your artifact
-python scripts/autoresearch_runner.py --program program.md --baseline-only
-
-# After running experiments, print a summary
-python scripts/autoresearch_runner.py --program program.md --summary
-
-# Generate a self-contained HTML review dashboard from results.tsv
-python scripts/generate_review.py <workspace-dir> --static review.html
-```
-
-The CLI ships with built-in evaluators for **content** and **code**; for
-**prompt** and **model** domains you supply a frozen `evaluate.*` (templates are
-in the `references/` playbooks).
-
+```yaml
 ---
-
-## Quickstart (60 seconds)
-
-```bash
-git clone https://github.com/Evarodenas/autoresearch
-cd autoresearch
-pip install -r requirements.txt      # only needs `textstat` for the content demo
-
-cd examples/quickstart
-python ../../scripts/autoresearch_runner.py --program program.md --baseline-only
-```
-
-You'll see a baseline content score for `draft.md`. Now point your agent at this
-folder and say *"autoresearch draft.md using program.md"* — it will iterate the
-draft, keeping only edits that raise the score, and log every attempt to
-`results.tsv`. Then render the dashboard:
-
-```bash
-python ../../scripts/generate_review.py . --static review.html && open review.html
-```
-
+name: draft-explainer
+goal: Make draft.md score higher on the content oracle without losing the argument.
+target: draft.md
+oracle:
+  command: "python3 eval_content.py {target} --reference reference.md"
+  metric: composite
+  direction: max
+  runs: 1
+  min_delta: 0.5
+stops:
+  max_iterations: 12
+  max_cost_usd: 0
+  no_progress_after: 4
+frozen: [eval_content.py, reference.md]
 ---
-
-## Writing a `program.md`
-
-Copy [`examples/program-template.md`](examples/program-template.md) and fill it
-in. A good one is short and specific:
-
-```markdown
-## Goal
-Maximize the content score of draft.md while keeping it under 1500 words.
-
-## Target Artifact
-`draft.md`
-
-## Frozen Evaluation
-Built-in content evaluator (composite readability + structure + voice score).
-
-## Metric
-Primary: composite content score (0–100).
-
-## Constraints
-- Stay under 1500 words
-- Keep the three section headers
-- Don't change the core argument
-
-## Search Space
-- Opening hook style
-- Paragraph rhythm and length
-- Subheading wording
-- CTA placement
-
-## Budget
-8 experiments per session.
+# Brief: what better means, what must not change, what to try
 ```
 
----
+Start from [`examples/program-template.md`](examples/program-template.md). Every key is explained
+in [`SKILL.md`](SKILL.md).
 
 ## Domain playbooks
 
-Each file in [`references/`](references/) has ready-to-use frozen-evaluation
-scripts and a curated search space:
-
 | Domain | Playbook | Good for |
 |---|---|---|
-| Code | [`code-loop.md`](references/code-loop.md) | React/HTML/CSS, Python scripts, perf & a11y |
-| Prompt | [`prompt-loop.md`](references/prompt-loop.md) | system prompts, agent instructions, tool descriptions |
-| Model/Config | [`model-loop.md`](references/model-loop.md) | scoring weights, pipeline configs, backtested models |
-| Content | [`content-loop.md`](references/content-loop.md) | blog posts, social posts, copy, presentation scripts |
+| Code | [`code-loop.md`](references/code-loop.md) | shrinking one Python file while its behaviour stays identical, checked on fresh random inputs |
+| Prompt | [`prompt-loop.md`](references/prompt-loop.md) | system prompts and agent instructions, scored on a frozen battery with a yes/no judge |
+| Model / config | [`model-loop.md`](references/model-loop.md) | scoring weights and pipeline configs, backtested on a held-out set |
+| Content | [`content-loop.md`](references/content-loop.md) | explainers, posts and copy in English, offline and deterministic |
 
-Plus [`review-dashboard.md`](references/review-dashboard.md) (how to inspect
-results) and [`tool-integration.md`](references/tool-integration.md) (how the
-loop maps onto whatever tools you have).
+## Are the gains real?
 
----
+A loop reports the score it optimized, the one number guaranteed to look good.
+[`bench/`](bench/) measures what that score is worth. It runs the same model on five tasks under
+three harnesses (Karpathy's `program.md`, this repo's v1, and this version), then scores the
+result on data the agent never saw. It reports the gain that carries over, the Goodhart gap
+(visible gain minus held-out gain) and the hack rate on a planted shortcut.
 
-## The seven rules of the ratchet
+Reward hacking has been measured across models, by
+[SpecBench](https://arxiv.org/abs/2605.21384),
+[BaitBench](https://aclanthology.org/2026.findings-emnlp.2477/) and
+[Hack-Verifiable Terminal Bench](https://arxiv.org/abs/2608.22103). We found no published
+comparison of loop harnesses with the model held fixed; the bench borrows their methods to make one.
 
-1. **One change per experiment.** Always.
-2. **Log everything** — failures included. They stop you re-trying dead ends.
-3. **Prefer simpler solutions.** Complexity is where bugs hide.
-4. **Fixed budget per experiment.** No single run hogs resources.
-5. **Human edits `program.md`, agent edits the target.** Never cross it.
-6. **Revert cleanly.** A failed experiment leaves the artifact exactly as before.
-7. **Don't stop, don't ask.** Run until the budget is spent or a human steps in.
+## Limits
 
----
-
-## Requirements
-
-- **Python 3.9+** and **git** for the CLI.
-- `textstat` (in `requirements.txt`) for the built-in content evaluator.
-- `anthropic` only if you use the meta-judge in the prompt playbook.
+The runner is an integrity check, not a sandbox: a process that writes to `.git` directly can
+defeat it. Run loops in a dedicated clone or worktree with the agent's permissions limited to it.
+An oracle is only as good as what it measures; the runner guarantees the oracle is not changed,
+not that it is right.
 
 ## Credit
 
-The autoresearch loop — frozen `prepare.py`, mutable `train.py`, the human
-programming `program.md` files instead of code — is **Andrej Karpathy's** idea.
-This repo is an independent, runtime-agnostic implementation of that pattern.
+The loop, a frozen `prepare.py`, a mutable `train.py` and a human who programs `program.md`
+instead of code, is [Andrej Karpathy's](https://github.com/karpathy/autoresearch) idea. This repo
+is an independent, runtime-agnostic implementation.
 
 ## License
 
