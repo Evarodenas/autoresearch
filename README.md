@@ -64,6 +64,18 @@ Then tell your agent: *"autoresearch draft.md using program.md"*. It edits `draf
 `$R eval --hypothesis "…"` after each change. When a stop fires, read the packet in `packets/`
 and open `review.html`.
 
+## Run it unattended, or with several agents
+
+```bash
+python3 scripts/autoresearch_step.py --workdir .            # one headless experiment; no shell for the agent
+python3 scripts/orchestrate.py run --workdir . --program program.md --tag nov02 --agents 4
+```
+
+The step script calls the runner itself, so the agent can never measure its own work. The
+orchestrator gives each agent a worktree and a shared board of claimed ideas, and keeps a branch
+only after a tournament re-measures it beside the champion. See
+[`references/environments.md`](references/environments.md).
+
 ## Use it as a skill
 
 ```bash

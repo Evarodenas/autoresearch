@@ -176,6 +176,26 @@ twice `min_delta`, seed-like changes), an overfitting check (gains that only app
 of the oracle's data), next-batch hypotheses, and the decision: continue, branch, edit
 `program.md`, or ship.
 
+## Unattended and parallel runs
+
+These are set up by the human, not started by the agent inside a loop.
+
+- **One agent, headless:** `scripts/autoresearch_step.py --workdir <repo>` runs one experiment
+  after `init`. The model is called twice with no shell (propose with read-only tools, then edit),
+  and the script calls `eval` itself with the model's real cost. The agent cannot run the oracle
+  or git, so it cannot re-roll a score. Run it from a loop or cron; `examples/LOOP.md` has both.
+- **Many agents:** `scripts/orchestrate.py run --workdir <repo> --program program.md --tag nov02
+  --agents 4`. One worktree per agent, a shared board of claimed ideas and lessons, and the stops
+  in `program.md` apply to all agents together. After each round a tournament re-measures every
+  branch head beside the champion, confirms the best on fresh runs, then grafts the others' keeps
+  only where each adds `min_delta`. Parallel saves time, not money.
+- **Interactive guard:** `hooks/loop-guard.sh` as a Claude Code PreToolUse hook refuses edits
+  outside `lanes.auto`, git writes and deletes, with the reason. Neither script needs
+  `--dangerously-skip-permissions`.
+
+`references/environments.md` covers setup, the three layers against cheating, and when parallel
+does not help.
+
 ## Limits
 
 This is an integrity check, not a sandbox. A process that writes to `.git` directly can defeat
@@ -184,8 +204,9 @@ the workdir. macOS and Linux only (on Windows, use WSL).
 
 ## Advanced patterns
 
-- **Branching.** Two promising directions: `init --tag nov02-a` and `init --tag nov02-b`, each in
-  its own worktree (the lock is per workdir), then merge the winner.
+- **Branching.** Two promising directions by hand: `init --tag nov02-a` and `init --tag nov02-b`,
+  each in its own worktree (the lock is per workdir), then merge the winner. `orchestrate.py`
+  automates this.
 - **Prompt tournament.** Three or more variants, the full battery on each, hybridize the top two.
 - **Meta-autoresearch.** `program.md` itself as the target; the oracle is keeps per experiment
   over a fixed batch.

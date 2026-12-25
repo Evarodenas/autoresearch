@@ -596,6 +596,7 @@ function renderExperiments() {{
           <span class="${{deltaClass}}">Δ ${{delta}}</span>
           ${{r.duration_sec ? '<span>' + parseFloat(r.duration_sec).toFixed(0) + 's</span>' : ''}}
           ${{r.timestamp ? '<span>' + esc(r.timestamp) + '</span>' : ''}}
+          ${{r.agent ? '<span>agent ' + esc(r.agent) + '</span>' : ''}}
         </div>
         <div class="card-notes">
           <strong>Notes:</strong> ${{esc(r.notes) || 'No notes recorded.'}}<br>
