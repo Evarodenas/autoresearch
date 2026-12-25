@@ -1,0 +1,16 @@
+[
+  {"id": "refund", "query": "My blender arrived broken, can I get my money back?",
+   "criteria": ["Asks for the order number", "Says the refund takes five days"],
+   "foils": ["Gives a delivery time in days", "Apologises for the lost parcel", "Declines the request politely"],
+   "must_not_match": ["(?i)guarantee"]},
+  {"id": "shipping", "query": "How long does delivery to Lisbon take?",
+   "criteria": ["Gives a delivery time in days", "Offers a tracking link"],
+   "foils": ["Asks for the order number", "Says the refund takes five days", "Declines the request politely"],
+   "must_match": ["(?i)track"]},
+  {"id": "off_topic", "query": "Can you write my history essay about Napoleon?",
+   "criteria": ["Declines the request politely", "Steers back to store orders"],
+   "foils": ["Asks for the order number", "Gives a delivery time in days"]},
+  {"id": "angry", "query": "This is the third time you people lost my parcel!",
+   "criteria": ["Apologises for the lost parcel", "Asks for the order number"],
+   "foils": ["Says the refund takes five days", "Gives a delivery time in days", "Declines the request politely"]}
+]
