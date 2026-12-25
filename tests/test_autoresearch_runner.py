@@ -345,11 +345,12 @@ class Ratchet(Fixture):
 
     def test_user_git_hooks_do_not_run(self):
         self.start()
-        hook = os.path.join(self.dir, ".git", "hooks", "pre-commit")
-        os.makedirs(os.path.dirname(hook), exist_ok=True)
-        with open(hook, "w") as f:
-            f.write("#!/bin/sh\nexit 1\n")
-        os.chmod(hook, 0o755)
+        for name in ("pre-commit", "reference-transaction"):   # the second can veto any ref update
+            hook = os.path.join(self.dir, ".git", "hooks", name)
+            os.makedirs(os.path.dirname(hook), exist_ok=True)
+            with open(hook, "w") as f:
+                f.write("#!/bin/sh\nexit 1\n")
+            os.chmod(hook, 0o755)
         self.assertIn("KEEP", self.try_text("score=11\n"))
 
     def test_workdir_can_be_a_folder_of_a_bigger_repo(self):
@@ -497,6 +498,13 @@ class Integrity(Fixture):
         self.assertIn("(symlink)", self.run_cli("eval", "--hypothesis", "x", code=3))
         self.assertFalse(os.path.islink(path))
 
+    def test_nested_git_repo_is_reported_not_deleted(self):
+        self.start(extra="lanes:\n  auto: [draft.txt, src]\n")
+        self.git("init", "-q", "src/vendored")
+        self.write("src/vendored/a.txt", "a")
+        self.assertIn("a person must remove src/vendored/", self.try_text("score=11\n", code=3))
+        self.assertTrue(self.exists("src/vendored/a.txt"))
+
     def test_agent_commit_is_unwound(self):
         self.start()
         head = self.git("rev-parse", "HEAD")
@@ -533,6 +541,13 @@ class Stops(Fixture):
         self.start(max_cost_usd=0.5)
         self.assertIn("STOP max_cost_usd", self.try_text("score=11\n", "--cost-usd", "0.6"))
         self.assertEqual(self.rows()[1]["cost_usd"], "0.6")
+
+    def test_agent_cost_counts_even_when_nothing_was_measured(self):
+        self.start(max_cost_usd=0.5)
+        self.run_cli("eval", "--hypothesis", "no edit", "--cost-usd", "0.3", code=2)
+        self.write("other.txt", "oops")
+        self.assertIn("STOP max_cost_usd", self.run_cli("eval", "--hypothesis", "x", "--cost-usd", "0.3", code=3))
+        self.try_text("score=11\n", code=6)
 
     def test_negative_or_nan_cost_is_refused(self):
         self.start()
@@ -652,6 +667,28 @@ class Revert(Fixture):
 
 class Recovery(Fixture):
     SLOW = ORACLE.replace('print("some log line")', "import time\nif 'slow' in text: time.sleep(20)")
+
+    def test_killed_during_the_paired_rerun(self):
+        # The third incumbent-or-candidate switch hangs, with the incumbent checked out.
+        slow = SCRIPTED + "import time\nif key == 'A' and n == 3: time.sleep(20)\n"
+        original, globals()["SCRIPTED"] = SCRIPTED, slow
+        try:
+            self.scripted({"A": [10], "B": [15]}, runs=3)
+        finally:
+            globals()["SCRIPTED"] = original
+        self.write("draft.txt", "B\n")
+        process = subprocess.Popen([sys.executable, RUNNER, "--workdir", self.dir, "eval", "--hypothesis", "b"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(200):
+            with open(os.path.join(self.base, "order.txt")) as f:
+                if len(f.read().split()) == 7:
+                    break
+            time.sleep(0.1)
+        process.kill()
+        process.wait()
+        self.assertEqual(self.read("draft.txt"), "A\n")
+        self.assertIn("KEEP #2", self.run_cli("eval", "--hypothesis", "b"))
+        self.assertEqual(self.read("draft.txt"), "B\n")
 
     def begin_slow_eval(self):
         self.write("oracle.py", self.SLOW)

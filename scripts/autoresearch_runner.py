@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-autoresearch_runner.py: the ratchet engine. Standard library and git only.
+autoresearch_runner.py: the ratchet engine. Standard library and git only;
+macOS and Linux (on Windows, use WSL).
 
 The human writes program.md, the agent edits the target, this script does everything
 that must not be left to the agent: git, measuring, keep/discard, stops and the log.
@@ -28,6 +29,7 @@ changes nothing. This is an integrity check, not a sandbox: a process that write
 
 import argparse
 import csv
+import fcntl
 import fnmatch
 import glob
 import hashlib
@@ -459,13 +461,7 @@ def lock(workdir):
     os.makedirs(os.path.join(workdir, "state"), exist_ok=True)
     handle = open(os.path.join(workdir, "state", "lock"), "a+")
     try:
-        try:
-            import fcntl
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except ImportError:
-            import msvcrt
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         raise Exit(LOCKED, "LOCKED another runner is working in %s" % workdir)
     return handle
@@ -525,10 +521,9 @@ def drop_bytecode(workdir, contract):
     that by accident (a stale target gets measured) and a planted one would fool the oracle."""
     names = list(contract["frozen"])
     for pattern in contract["lanes"]["auto"]:
-        full = os.path.join(workdir, pattern)
-        found = glob.glob(os.path.join(full, "**", "*.py"), recursive=True) if os.path.isdir(full) \
-            else glob.glob(full, recursive=True)
-        names += [posix_rel(p, workdir) for p in found]
+        for path in glob.glob(os.path.join(workdir, pattern), recursive=True):
+            inner = glob.glob(os.path.join(glob.escape(path), "**", "*.py"), recursive=True)
+            names += [posix_rel(p, workdir) for p in [path] + inner]
     for name in names:
         if name.endswith(".py"):
             folder, base = os.path.split(os.path.join(workdir, name))
@@ -758,7 +753,10 @@ class Session:
         pending = self.state["pending"]
         if not pending:
             return
-        if pending["commit"]:
+        if pending.get("revert"):
+            self.repo.git("reset", "-q", "--hard", self.state["head"])
+            print("RECOVERED an interrupted revert was rolled back; run it again")
+        elif pending["commit"]:
             if self.repo.head() in (pending["commit"], self.state["head"]) and not self.repo.changed():
                 self.repo.git("reset", "-q", "--hard", pending["commit"])
             self.repo.git("reset", "-q", "--soft", self.state["head"])
@@ -963,10 +961,6 @@ def baseline_runs(repo, contract, runs, frozen):
     return values, cost
 
 
-def refuse_stop(session, reason):
-    raise Exit(STOPPED, "STOPPED %s · packet: %s" % (reason, write_packet(session)))
-
-
 def cmd_eval(args):
     if not one_line(args.hypothesis):
         raise Exit(REFUSED, "REFUSED --hypothesis is empty: say what one change you expect to help")
@@ -978,8 +972,12 @@ def cmd_eval(args):
     session = Session.load(repo)   # again, now that nobody else can be writing it
     try:
         session.recover()
-        if session.stop_reason():
-            refuse_stop(session, session.stop_reason())
+        reason = session.stop_reason()
+        # The agent has spent this whatever happens next, so a refusal must not hide it from the cap.
+        session.state["cost_usd"] += args.cost_usd
+        session.save()
+        if reason:
+            raise Exit(STOPPED, "STOPPED %s · packet: %s" % (reason, write_packet(session)))
         session.check_frozen()
         return run_experiment(session, args)
     except Tampered as error:
@@ -990,7 +988,7 @@ def cmd_eval(args):
 
 def stop_for_tamper(session, args, paths):
     state, commit = session.state, ""
-    if state["pending"] and state["pending"]["commit"]:
+    if state["pending"] and state["pending"].get("commit"):
         commit = state["pending"]["commit"]   # changed while the oracle was running this candidate
         session.repo.git("reset", "-q", "--hard", state["head"])
     state["tampered"], state["pending"] = paths, None
@@ -1004,7 +1002,7 @@ def stop_for_tamper(session, args, paths):
 
 def violate(session, args, what, lesson):
     """Out-of-bounds work is saved under a ref and undone; the run goes on."""
-    row = session.log("violation", args.hypothesis, notes=what)
+    row = session.log("violation", args.hypothesis, notes=what, cost=args.cost_usd)
     session.lesson(lesson)
     session.save()
     print("VIOLATION #%d %s" % (row["id"], what))
@@ -1028,7 +1026,7 @@ def run_experiment(session, args):
     bad = []
     for path in changed:
         rel = repo.rel(path)
-        lane = lane_of(rel, contract)
+        lane = "nested git repo" if path.endswith("/") else lane_of(rel, contract)
         if lane == "auto" and os.path.islink(os.path.join(repo.top, path)):
             lane = "symlink"   # it could point at anything, including the oracle's answers
         if lane != "auto":
@@ -1037,8 +1035,11 @@ def run_experiment(session, args):
         ref = "%s%s-violation" % (session.ref, label)
         repo.quarantine([path for path, _ in bad], ref)
         names = ", ".join(name for _, name in bad)
-        return violate(session, args, "outside lanes.auto: %s · undone, saved as %s · edits inside the lane are "
-                       "still in place" % (names, ref),
+        stuck = [path for path, _ in bad if path.endswith("/")]
+        done = "a person must remove %s, git cannot save it" % ", ".join(stuck) if stuck \
+            else "undone, saved as " + ref
+        return violate(session, args, "outside lanes.auto: %s · %s · edits inside the lane are still in place"
+                       % (names, done),
                        "only edit %s; %s is off limits" % (", ".join(contract["lanes"]["auto"]), names))
     if changed:
         repo.git("add", "-A", "--", *changed)
@@ -1052,16 +1053,14 @@ def run_experiment(session, args):
                             "for a lucky score; change something." % seen)
 
     started, before = time.time(), state["best"]
-    cost_before = state["cost_usd"]
-    state["cost_usd"] += args.cost_usd
-    state["pending"] = {"hypothesis": args.hypothesis, "commit": None, "cost_before": cost_before}
-    session.save()
-    repo.git("commit", "-q", "-m", "autoresearch(%s) #%s: %s" % (session.tag, label, one_line(args.hypothesis)),
-             "-m", args.notes or "no notes")
-    candidate = repo.head()
+    cost_before = state["cost_usd"] - args.cost_usd   # cmd_eval has booked the agent's spend
+    message = ["-m", "autoresearch(%s) #%s: %s" % (session.tag, label, one_line(args.hypothesis))]
+    candidate = repo.git("commit-tree", tree, "-p", pre, *(message + (["-m", args.notes] if args.notes else [])))
     repo.git("update-ref", session.ref + label, candidate)
-    state["pending"]["commit"] = candidate
+    # Recorded before the branch moves, so a kill at any point can be recovered.
+    state["pending"] = {"hypothesis": args.hypothesis, "commit": candidate, "cost_before": cost_before}
     session.save()
+    repo.git("reset", "-q", "--soft", candidate)
 
     outcome, after, why, tie = judge(session, args, label, pre, candidate)
     if outcome != "crash":
@@ -1192,6 +1191,12 @@ def cmd_calibrate(args):
     return OK
 
 
+def undo_revert(session):
+    session.repo.git("reset", "-q", "--hard", session.state["head"])
+    session.state["pending"] = None
+    session.save()
+
+
 def cmd_revert(args):
     if not one_line(args.lesson):
         raise Exit(REFUSED, "REFUSED --lesson is empty: say what the loop should learn from this")
@@ -1206,24 +1211,27 @@ def cmd_revert(args):
         raise Exit(REFUSED, "REFUSED #%d is not a live keep" % args.id)
     if repo.changed() or repo.head() != state["head"]:
         raise Exit(REFUSED, "REFUSED the working tree or branch has changes the runner did not make")
-    started, before, cost_before, pre = time.time(), state["best"], state["cost_usd"], state["head"]
+    started, before, cost_before = time.time(), state["best"], state["cost_usd"]
+    state["pending"] = {"revert": args.id}
+    session.save()
     if repo.git("revert", "--no-edit", row["commit"], check=False) is None:
         repo.git("revert", "--abort", check=False)
-        repo.git("reset", "-q", "--hard", pre)
+        undo_revert(session)
         raise Exit(REFUSED, "REFUSED later keeps build on #%d, so git cannot revert it alone: revert those first" % args.id)
     commit = repo.head()
     try:
         values, _, error = session.measure(str(len(state["rows"])))
     except Tampered as tampered:
-        repo.git("reset", "-q", "--hard", pre)
+        undo_revert(session)
         return stop_for_tamper(session, argparse.Namespace(hypothesis="revert #%d" % args.id), str(tampered))
     if error:
-        repo.git("reset", "-q", "--hard", pre)
+        undo_revert(session)
         raise Exit(REFUSED, "REFUSED the oracle crashes without #%d (%s); nothing changed" % (args.id, error))
     repo.git("reset", "-q", "--hard", commit)
     state["head"], state["samples"], state["tie_kept"] = commit, values, False
     state["best"] = statistics.median(values)
     state["reverted"].append(args.id)
+    state["pending"] = None
     session.log("revert", "revert #%d" % args.id, before, state["best"], started, args.lesson,
                 state["cost_usd"] - cost_before, commit)
     session.lesson(args.lesson)
@@ -1264,6 +1272,9 @@ def main(argv=None):
     sub.add_argument("--lesson", required=True)
 
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")   # cron often runs without a UTF-8 locale
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))   # so the oracle is killed with us
     try:
         return args.run(args)
