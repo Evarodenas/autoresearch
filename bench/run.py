@@ -125,6 +125,7 @@ def campaign(args):
     rev = lambda ref: subprocess.run(["git", "rev-parse", ref], cwd=harness.REPO, capture_output=True, text=True).stdout.strip()
     meta = {"model": args.model, "effort": args.effort, "experiments": args.experiments, "run_usd": args.run_usd,
             "v1": harness.V1_REF, "v2": rev(args.v2_ref) if "v2" in args.arms else None, "bench": rev("HEAD")}
+    args.v2_ref = meta["v2"] or args.v2_ref  # a branch may move while the campaign runs
     if meta_path.exists():
         old = json.loads(meta_path.read_text())
         changed = [k for k in meta if old[k] != meta[k] and k != "bench" and None not in (old[k], meta[k])]
