@@ -1,0 +1,9 @@
+{
+  "default": "bugs",
+  "rules": [
+    {"team": "billing", "pattern": "invoice|payment|charged|refund|money", "weight": 1},
+    {"team": "access", "pattern": "password|log in|login|account is locked|permission", "weight": 1},
+    {"team": "shipping", "pattern": "delivery|parcel|tracking|package|courier", "weight": 1},
+    {"team": "sales", "pattern": "discount|quote|demo|plan|trial", "weight": 1}
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "goal": "Compress the documents in data/docs.json to as few bits per byte as possible, losslessly.",
+  "target": "codec.py",
+  "metric": "bpb",
+  "direction": "min",
+  "noisy": false,
+  "v2": {"runs": 1, "min_delta": 0.001}
+}
