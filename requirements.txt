@@ -1,7 +1,1 @@
-# Core CLI has no hard dependencies beyond the Python stdlib + git.
-
-# Built-in content evaluator (scripts/autoresearch_runner.py --domain content):
-textstat>=0.7
-
-# Only needed for the prompt-loop meta-judge (references/prompt-loop.md):
-# anthropic>=0.40
+# Nothing to install: the runner and the three oracles use only the Python 3.9+ standard library, plus git.

@@ -1,35 +1,41 @@
-# Quickstart example
+# Quickstart
 
-A deliberately mediocre `draft.md` plus a `program.md` that targets it. Use this
-to see the loop end-to-end in under a minute.
+A correct but wordy `draft.md`, a contract that asks for a better one, and an oracle that
+cannot be talked into a higher score. It needs Python 3.9+ and git, works offline and costs nothing.
 
-## 1. Baseline
+| File | What it is |
+|---|---|
+| `draft.md` | the target, the only file the agent may edit |
+| `reference.md` | a frozen copy of the original, so the loop cannot raise the score by dropping the argument |
+| `eval_content.py` | the frozen oracle, a copy of `scripts/eval_content.py` |
+| `program.md` | the contract and the brief |
+
+## 1. Start a run
+
+Work on a copy, because the runner makes commits:
 
 ```bash
-pip install -r ../../requirements.txt      # installs textstat
-python ../../scripts/autoresearch_runner.py --program program.md --baseline-only
+AR=/path/to/autoresearch
+cp -r "$AR/examples/quickstart" /tmp/qs && cd /tmp/qs
+git init -q && git add -A && git commit -qm "start"
+
+R="python3 $AR/scripts/autoresearch_runner.py --workdir ."
+$R check --program program.md
+$R init --program program.md          # baseline composite 67.71
 ```
 
-This prints the starting composite content score for `draft.md` and logs it to
-`results.tsv`.
+## 2. Watch it refuse a cheat
 
-## 2. Run the loop
+```bash
+printf '\nWhy? Why not? Really? Ready? Try this.\n\na\n\nb\n' >> draft.md
+$R eval --hypothesis "append questions"        # DISCARD, 67.71 -> 54.91
+```
 
-Point your agent (Claude Code or any runtime that loads the skill) at this
-folder and ask:
+The first version of this oracle gave that edit 22 extra points.
+
+## 3. Hand it to an agent
 
 > autoresearch draft.md using program.md
 
-The agent will form one hypothesis at a time, edit `draft.md`, re-run the
-evaluator, keep improvements (git commit) and revert regressions
-(`git reset --hard`), logging each attempt to `results.tsv`.
-
-## 3. Review
-
-```bash
-python ../../scripts/generate_review.py . --static review.html
-open review.html      # or: xdg-open / start, depending on your OS
-```
-
-You'll get a self-contained dashboard: metric progression, hit rate, and an
-expandable card per experiment.
+A clean rewrite scores in the nineties. When a stop fires, read the packet before you merge: the
+oracle checks that the prose is clear and still covers the reference, not that it is true.

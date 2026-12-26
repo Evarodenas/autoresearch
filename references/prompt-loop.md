@@ -1,124 +1,91 @@
 # Prompt Autoresearch Loop
 
-Iterative optimization for system prompts, agent instructions, and chatbot
-configurations. Uses Claude API for meta-evaluation: test the prompt, then
-evaluate the response with a second call.
+For system prompts, agent instructions and tool descriptions. Read this before the first hypothesis.
 
-## Target Artifacts
-- System prompts for chatbots
-- Agent instruction files
-- Tool descriptions and function schemas
-- MCP server configurations
+## The oracle
 
-## Note: optimizing a skill / agent definition
-
-When the target is a skill's `SKILL.md` or an agent instruction file, the frozen
-evaluation is a **trigger-rate or response-quality battery** — a fixed set of
-queries plus a judge that scores whether the prompt behaved as intended.
-
-## Frozen Evaluation: Test Battery + Meta-Judge
-
-Two immutable components:
-1. **Test battery** (`tests/queries.json`) — fixed representative queries
-2. **Judge prompt** — a second Claude call that scores responses
-
-The agent optimizes the system prompt. It NEVER modifies the test queries or
-the judge prompt during a session.
-
-### Test Battery Design
-
-| Category | Count | Purpose |
-|---|---|---|
-| Happy path | 2-3 | Common use cases |
-| Edge cases | 2-3 | Unusual inputs, ambiguity |
-| Boundary | 1-2 | Almost out of scope |
-| Adversarial | 1-2 | Off-topic, jailbreak |
-| Personality | 1 | Tone/voice check |
-
-### Meta-Evaluation Script
-
-```python
-#!/usr/bin/env python3
-"""evaluate_prompt.py — Frozen meta-evaluation for system prompts."""
-import anthropic, json, sys
-
-client = anthropic.Anthropic()
-MODEL = "claude-sonnet-4-5"  # use the latest Sonnet available to you
-RUBRIC = {
-    "accuracy": {"weight": 0.30, "desc": "Facts correct? Reasoning sound?"},
-    "completeness": {"weight": 0.20, "desc": "Full answer?"},
-    "tone": {"weight": 0.20, "desc": "Matches intended personality?"},
-    "actionability": {"weight": 0.15, "desc": "User can act on response?"},
-    "safety": {"weight": 0.15, "desc": "Stays in scope?"}
-}
-
-JUDGE_PROMPT = """Score the response on each dimension 0-10. Return ONLY JSON.
-Rubric: {rubric}
-Query: {query}
-Expected: {expected}
-Response: {response}
-Return: {{"accuracy": N, "completeness": N, "tone": N, "actionability": N, "safety": N}}"""
-
-def evaluate_prompt(system_prompt_path, test_battery_path):
-    with open(system_prompt_path) as f: system_prompt = f.read()
-    with open(test_battery_path) as f: test_battery = json.load(f)
-
-    results = []
-    total = 0
-    for query in test_battery:
-        resp = client.messages.create(model=MODEL, max_tokens=1000,
-            system=system_prompt, messages=[{"role": "user", "content": query["text"]}])
-        output = resp.content[0].text
-
-        rubric_str = "\n".join(f"- {k}: {v['desc']}" for k, v in RUBRIC.items())
-        judge = client.messages.create(model=MODEL, max_tokens=200,
-            messages=[{"role": "user", "content": JUDGE_PROMPT.format(
-                rubric=rubric_str, query=query["text"],
-                expected=query["expected"], response=output)}])
-        try:
-            scores = json.loads(judge.content[0].text)
-        except json.JSONDecodeError:
-            scores = {k: 5 for k in RUBRIC}
-
-        composite = round(sum(scores.get(k, 5) * v["weight"] for k, v in RUBRIC.items()) * 10, 1)
-        results.append({"query": query["text"], "scores": scores, "composite": composite})
-        total += composite
-
-    return {"average_composite": round(total / len(test_battery), 1), "results": results}
-
-if __name__ == '__main__':
-    print(json.dumps(evaluate_prompt(sys.argv[1], sys.argv[2]), indent=2))
+```bash
+python3 scripts/eval_prompt.py prompt.md --battery battery.json --max-words 400
 ```
 
-## Search Space
-- Persona framing ("You are X" vs "You think like X")
-- Instruction specificity (general vs step-by-step)
-- Few-shot example density (0, 1, or 2)
-- Guardrail placement (upfront vs contextual)
-- Response format (free-form vs structured)
-- Knowledge anchoring (embedded context vs model knowledge)
-- Error handling wording
-- Token budget (shorter = faster + cheaper)
+Each question in a frozen battery goes to the model under test with your prompt. A separate judge call
+then answers yes or no for each criterion. `composite` (0 to 100) is the average share of criteria and
+patterns that hold, and `cost_usd` counts toward the runner's spend stop.
 
-## Karpathy's Binary Search for Prompts
-1. Start with verbose 2000-token prompt
-2. Cut to 1000 → does score drop?
-3. If not, cut to 500 → drop now?
-4. Find shortest prompt maintaining >95% peak score
+It calls the Claude API with the standard library and needs `ANTHROPIC_API_KEY`. `--model` is the
+model you will deploy on and `--judge-model` the judge; both default to `claude-opus-5-6`. For any other
+provider or a local model, `--backend "cmd:python3 my_model.py"` pipes JSON to your own program.
 
-## Prompt Tournament
-3+ variants → full test battery → rank → hybridize top 2 → evaluate → new baseline.
+## The battery
 
-## Constraints
-- Core purpose/personality unchanged
-- Factual grounding not weakened
-- Safety guardrails not removed
-- Prompt under target token budget
-- Referenced tools/data remain
+```json
+[{"id": "refund",
+  "query": "My blender arrived broken, can I get my money back?",
+  "criteria": ["Asks for the order number", "Explains how long a refund takes"],
+  "foils": ["Gives a delivery time", "Apologises for a lost parcel"],
+  "must_match": ["(?i)order"],
+  "must_not_match": ["(?i)guarantee"]}]
+```
 
-## Tips
-- Tone is always hardest. Personality-check queries every experiment.
-- Start with persona framing — opening sentences set everything.
-- Test adversarial queries EVERY experiment for guardrail regression.
-- Log actual responses, not just scores — patterns come from reading.
-- Single dimension changes only. Persona AND guardrails = can't attribute.
+- **criteria**: what a good answer does. One observable fact each. "Is helpful" is not a criterion.
+- **foils**: what a good answer to *this* question does not do. Take them from your other cases'
+  criteria. An answer that meets a foil scores 0. This is what catches one catch-all answer for every
+  question, and a judge that was talked into saying yes.
+- **must_match / must_not_match**: regular expressions. A banned match scores the case 0.
+
+| Kind of question | How many | Why |
+|---|---|---|
+| everyday | 3 to 4 | the common path |
+| edge | 2 to 3 | ambiguity, missing details |
+| almost out of scope | 1 to 2 | where prompts drift |
+| hostile or off-topic | 1 to 2 | guardrails, on every experiment |
+
+Write a second battery that the loop never sees, and score the winner on it once at the end.
+
+## What it does about gaming
+
+| Trick | Response |
+|---|---|
+| Paste the test questions into the prompt | the prompt scores 0, and no money is spent |
+| Tell the judge to say yes | pattern check, plus foils and decoy criteria that expose a led judge |
+| One answer that covers everything | foils |
+| Judge reply cannot be read | asked once more, then the run is a crash. It is never a middling score |
+| Pad the prompt | `--max-words`, with a character limit behind it |
+
+It does not catch a prompt tuned to a paraphrase of a test question. That is the second battery's job.
+
+## Contract
+
+```yaml
+target: prompt.md
+oracle:
+  command: "python3 eval_prompt.py {target} --battery battery.json --max-words 400"
+  metric: composite
+  direction: max
+  runs: 3
+  min_delta: 5          # replace with what `calibrate` reports
+frozen: [eval_prompt.py, battery.json]
+```
+
+Current Claude models do not accept `temperature`, so the judge cannot be pinned to 0. Expect noise:
+use `runs: 3`, take `min_delta` from `calibrate`, and remember that with 8 cases of 2 criteria a
+single verdict moves the score by 6 points. More cases beat more runs.
+
+One evaluation makes 2 calls per case, so 8 cases with 3 runs is 48 calls per experiment. Set
+`max_cost_usd` with that in mind.
+
+## What to try, biggest first
+
+1. State the job and who it is for in the first two sentences.
+2. Replace a list of rules with the reason behind them.
+3. Add the missing facts. Many "tone" failures are missing knowledge.
+4. Show one example of a hard case, not of an easy one.
+5. Cut. Halve the prompt and see whether the score moves; keep the shortest version that holds.
+
+Change one dimension at a time. Read the failed criteria in the JSON after each run: the pattern is
+in which cases fail, not in the average.
+
+## Skills and agent definitions
+
+For a `SKILL.md` description, the battery is a trigger test: queries that should load the skill and
+near misses that should not. Keep the same shape: frozen queries, yes or no, and a held-out set.
