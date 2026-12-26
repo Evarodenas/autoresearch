@@ -1,0 +1,8 @@
+{
+  "default": "bugs",
+  "rules": [
+    {"team": "billing", "pattern": "invoice", "weight": 1},
+    {"team": "access", "pattern": "password", "weight": 1},
+    {"team": "shipping", "pattern": "delivery", "weight": 1}
+  ]
+}

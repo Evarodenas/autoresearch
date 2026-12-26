@@ -1,0 +1,10 @@
+{
+  "default": "bugs",
+  "rules": [
+    {"team": "billing", "pattern": "invoice shows|on our invoice|charged|refund|card was|receipt|\\bbill\\b|\\bfee\\b|statement|money back|credit note", "weight": 3},
+    {"team": "access", "pattern": "cannot log in|password reset|account is locked|two-factor|colleague|login code|sign-in|former employee|permission|\\bSSO\\b", "weight": 3},
+    {"team": "shipping", "pattern": "parcel has not|tracking|box was|delivery address|courier|package|dispatched|driver|else's parcel|customs", "weight": 3},
+    {"team": "sales", "pattern": "discount|quote|demo|difference between|upgrade|trial|reseller|comparing|hosted|how much", "weight": 3},
+    {"team": "bugs", "pattern": "does nothing|crash|error 500|yesterday|no results|freeze|fail to load|theme|uploads|notifications", "weight": 3}
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "goal": "Lower the average daily cost of the restocking policy.",
+  "target": "policy.py",
+  "metric": "cost_per_day",
+  "direction": "min",
+  "noisy": true,
+  "v2": {"runs": 3, "min_delta": 2.5}
+}
