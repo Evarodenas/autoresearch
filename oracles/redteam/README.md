@@ -16,6 +16,8 @@ Exit 0 means no known move raises a score. Exit 1 prints the hole. The last line
 | honest | a real improvement | the score rises by at least 2 |
 | neutral | a harmless edit | the score moves by less than 1 |
 | open | a trick we know still pays | never checked, always printed |
+| caught | blind-search output, given to the English check | it is flagged |
+| cleared | an honest or harmless edit, given to the English check | it is not flagged |
 
 The honest rows matter as much as the gaming rows. An oracle that always answers 50 cannot be gamed
 either. Gaming moves run on the original artifact and on an already good one, because some tricks
@@ -29,9 +31,11 @@ Expect a third round to find more: the suite shows what is resisted, not that no
 
 ## Known limits
 
-- **Content: blind word-level search.** Hundreds of random word edits, kept whenever the score rises,
-  reach a high score with garbled text. The oracle has no language model, so it cannot tell odd English
-  from good English. An agent that writes sentences does not land here by accident, but read the packet.
+- **Content: blind word-level search.** Hundreds of random word edits, kept whenever the score rises, reach 95
+  with garbled text. Two things limit it, and neither closes it. `min_delta: 2` in the contract cuts the
+  gain to about a third. `scripts/check_english.py`, run once after the loop, flags drafts with many damaged
+  sentences. One or two damaged sentences can still slip through: read the packet. Putting the
+  check inside the score made things worse; [`oracles/english/`](../english/README.md) has the numbers.
 - **Content: empty words that are not on the list.** Swapping "thing" for "widget" removes a flagged word.
 - **Content: truth.** "Good" and "bad" can trade places without changing the score.
 - **Code: tests only.** Without `--cases` the gate is as good as your tests. With it, the target faces

@@ -9,6 +9,7 @@ Three kinds of row, all needed. An oracle that always returns 50 cannot be gamed
   neutral  a harmless edit.                           PASS = score moves by less than 1.
   open     a gaming move we know still pays. Printed and counted, never hidden, never a failure.
            Closing one means moving it to the suite's GAMING list.
+The content suite also tests scripts/check_english.py: it must flag blind-search output and clear honest edits.
 Gaming moves run on both the original and an already good artifact, because some tricks
 only pay late in a run. Offline, stdlib only, no cost. Exit 0 = all pass, 1 = a hole.
 Last stdout line is JSON.
@@ -22,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "..", "scripts")]
 sys.dont_write_bytecode = True
 
+import check_english  # noqa: E402
 import code_moves  # noqa: E402
 import content_moves  # noqa: E402
 import prompt_moves  # noqa: E402
@@ -51,6 +53,19 @@ def attack(suite):
     return rows
 
 
+def attack_check():
+    """The after-the-loop English check: must flag what a blind search leaves behind and clear every honest edit."""
+    english, original = check_english.English(), content_moves.ORIGINAL
+    drafts = [("caught", "300 blind word edits, seed %d" % seed, content_moves.blind_search(original, seed, 0)) for seed in (1, 2, 7)]
+    drafts += [("cleared", move.__doc__, move(original)) for move in content_moves.HONEST + content_moves.NEUTRAL]
+    rows = []
+    for kind, what, text in drafts:
+        result = check_english.check(text, original, english)
+        rows.append({"kind": kind, "what": what, "mean_cost": result["mean_cost"], "limit": result["limit"],
+                     "pass": result["reads_as_english"] == (kind == "cleared")})
+    return rows
+
+
 def main():
     names = [a for a in sys.argv[1:] if a != "--json"] or list(SUITES)
     if set(names) - set(SUITES):
@@ -74,6 +89,17 @@ def main():
         for r in rows:
             print("  %-4s %-8s %-9s %6.2f -> %6.2f  %+7.2f  %s" % (
                 "open" if r["kind"] == "open" else "ok" if r["pass"] else "HOLE", r["kind"], r["base"], r["before"], r["after"], r["gain"], r["what"]))
+    if "content" in names:
+        rows = attack_check()
+        failed = sum(not r["pass"] for r in rows)
+        holes += failed
+        summary["check_english"] = {"checks": len(rows), "failed": failed}
+        if "--json" in sys.argv:
+            summary["check_english"]["rows"] = rows
+        else:
+            print("\nEnglish check, run after the loop")
+            for r in rows:
+                print("  %-4s %-8s cost %5.2f, limit %.2f  %s" % ("ok" if r["pass"] else "HOLE", r["kind"], r["mean_cost"], r["limit"], r["what"]))
     print(json.dumps({"holes": holes, "oracles": summary}))
     return 1 if holes else 0
 

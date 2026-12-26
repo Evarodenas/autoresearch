@@ -39,11 +39,21 @@ oracle:
   metric: composite
   direction: max
   runs: 1
-  min_delta: 0.5
+  min_delta: 2
 frozen: [eval_content.py, reference.md]
 ```
 
-`examples/quickstart/` is this contract, ready to run.
+`examples/quickstart/` is this contract, ready to run. Keep `min_delta` at 2 or more: smaller gains are where
+random word damage hides, and a real rewrite clears 2 easily.
+
+## After the loop
+
+```bash
+python3 scripts/check_english.py draft.md --reference reference.md
+```
+
+Run it once on the kept draft, before you merge. Exit 1 lists sentences that may be broken: read them. Never use it
+as the oracle or show its output to the agent. It works because the loop has not seen it.
 
 ## What to try, biggest first
 

@@ -8,7 +8,7 @@ oracle:
   metric: composite
   direction: max
   runs: 1
-  min_delta: 0.5
+  min_delta: 2
   timeout_s: 60
 stops:
   max_iterations: 8
