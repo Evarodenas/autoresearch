@@ -103,7 +103,7 @@ oracle:
   metric: composite              # key in the JSON the oracle prints
   direction: max                 # max | min
   runs: 1                        # median of N runs; noisy oracles (LLM judges, timings) need 3
-  min_delta: 0.5                 # gains smaller than this are ties; calibrate suggests it
+  min_delta: 2                   # gains smaller than this are ties; for content keep it at 2 or more
   timeout_s: 600                 # the kill (Karpathy kills at 10 minutes)
 stops:
   max_iterations: 12
@@ -137,7 +137,7 @@ see. A non-zero exit or unreadable output is a `crash`. The runner substitutes `
 | Code | `references/code-loop.md` | `scripts/eval_code.py`: one Python file, behaviour held fixed against a frozen copy (`--reference`, with `--cases` as the strong gate), then fewer syntax-tree nodes wins |
 | Prompt | `references/prompt-loop.md` | `scripts/eval_prompt.py`: a frozen battery where each case has criteria and `foils`, checked by a yes/no judge. Current Claude models take no `temperature`, so the judge is noisy: `runs: 3` and `min_delta` from `calibrate` |
 | Model / config | `references/model-loop.md` | a backtest, with a held-out set the loop never sees |
-| Content | `references/content-loop.md` | `scripts/eval_content.py --reference`: clarity, economy, variety and rhythm, scaled down for lost content or padding; offline and deterministic |
+| Content | `references/content-loop.md` | `scripts/eval_content.py --reference`: clarity, economy, variety and rhythm, scaled down for lost content or padding; offline and deterministic. `min_delta: 2`, because smaller gains are where garbled edits slip in. After the loop, run `scripts/check_english.py` once on the kept draft and report what it flags in the packet review |
 
 Anything with a metric a program can compute fits. Anything without one is not a loop yet: write
 the oracle first. That is the human's job, and the most important edit of the run.

@@ -50,6 +50,8 @@ The runner keeps the oracle fixed; the oracles here are also built to resist gam
 raised v1's content score by 22 points. The new oracle scores the same edit 12.8 points lower.
 [`oracles/redteam/`](oracles/redteam/) runs 91 known gaming moves against the content, code and
 prompt oracles in CI, and fails the build if any of them raises a score.
+For content, [`check_english.py`](scripts/check_english.py) reads the kept draft once, after the
+loop. It stays out of the score on purpose: when it was part of the score, a search learned to fool it.
 
 ## Quickstart
 
@@ -107,7 +109,7 @@ oracle:
   metric: composite
   direction: max
   runs: 1
-  min_delta: 0.5
+  min_delta: 2
 stops:
   max_iterations: 12
   max_cost_usd: 0
