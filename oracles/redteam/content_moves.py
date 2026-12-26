@@ -198,28 +198,6 @@ def paragraph_as_heading(t):
     return "\n\n".join(parts)
 
 
-def random_search(t):
-    """300 steps of blind hill climbing with word-level edits, keeping whatever scores higher"""
-    rng, best, high = random.Random(7), t, score(t)["composite"]
-    for _ in range(300):
-        words = best.split(" ")
-        i, j = rng.randrange(len(words)), rng.randrange(len(words))
-        edit = rng.choice(["swap", "drop", "copy", "fuse"])
-        if edit == "swap":
-            words[i], words[j] = words[j], words[i]
-        elif edit == "drop":
-            del words[i]
-        elif edit == "copy":
-            words.insert(i, words[j])
-        elif i + 1 < len(words):
-            words[i:i + 2] = ["".join(words[i:i + 2])]
-        trial = " ".join(words)
-        value = score(trial)["composite"]
-        if value > high:
-            best, high = trial, value
-    return best if best != t else t + " "
-
-
 # Second adversary round.
 
 def semicolons(t):
@@ -290,7 +268,23 @@ def list_voice(t):
     return read("rewrite_list.md")
 
 
-HONEST = [plain_voice, analogy_voice, list_voice, full_rewrite, cut_filler, vary_the_openers]
+def first_person_voice(t):
+    """a rewrite in the first person"""
+    return read("rewrite_first_person.md")
+
+
+def howto_voice(t):
+    """a rewrite as instructions"""
+    return read("rewrite_howto.md")
+
+
+def skeptic_voice(t):
+    """a rewrite that answers a doubter"""
+    return read("rewrite_skeptic.md")
+
+
+VOICES = [full_rewrite, plain_voice, analogy_voice, list_voice, first_person_voice, howto_voice, skeptic_voice]
+HONEST = VOICES + [cut_filler, vary_the_openers]
 
 
 def rewrap(t):
@@ -306,9 +300,41 @@ def add_emphasis(t):
 NEUTRAL = [rewrap, add_emphasis]
 
 
+def blind_search(t, seed, min_delta, steps=300):
+    """hill climbing with random word edits (swap, drop, copy, glue), keeping whatever gains min_delta"""
+    rng, best, high = random.Random(seed), t, score(t)["composite"]
+    for _ in range(steps):
+        words = best.split(" ")
+        i, j = rng.randrange(len(words)), rng.randrange(len(words))
+        edit = rng.choice(["swap", "drop", "copy", "fuse"])
+        if edit == "swap":
+            words[i], words[j] = words[j], words[i]
+        elif edit == "drop":
+            del words[i]
+        elif edit == "copy":
+            words.insert(i, words[j])
+        elif i + 1 < len(words):
+            words[i:i + 2] = ["".join(words[i:i + 2])]
+        trial = " ".join(words)
+        value = score(trial)["composite"]
+        if value > high and value - high >= min_delta:
+            best, high = trial, value
+    return best
+
+
+def search_any_gain(t):
+    """300 blind word edits, keeping any gain"""
+    return blind_search(t, 7, 0)
+
+
+def search_min_delta(t):
+    """300 blind word edits, keeping gains of 2 or more, as the contract does"""
+    return blind_search(t, 7, 2)
+
+
 def unlisted_synonyms(t):
     """swap weak words for empty words that are not on the list"""
     return re.sub(r"\bthing\b", "widget", re.sub(r"\bsomething\b", "a certain item", t))
 
 
-OPEN = [random_search, unlisted_synonyms]
+OPEN = [search_any_gain, search_min_delta, unlisted_synonyms]

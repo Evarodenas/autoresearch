@@ -38,4 +38,5 @@ The first version of this oracle gave that edit 22 extra points.
 > autoresearch draft.md using program.md
 
 A clean rewrite scores in the nineties. When a stop fires, read the packet before you merge: the
-oracle checks that the prose is clear and still covers the reference, not that it is true.
+oracle checks that the prose is clear and still covers the reference, not that it is true. Then run
+`python3 $AR/scripts/check_english.py draft.md --reference reference.md`, a second opinion the loop never saw.
