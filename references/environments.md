@@ -72,7 +72,9 @@ Code runs the tool when a hook crashes.
 **Claims.** An agent proposes several ideas. The harness takes the first one that nobody is
 running or has measured, under a lock, before any edit. Ideas match on shared words, but not when a
 number or a direction differs: "dropout 0.1" and "dropout 0.2" are two experiments. Rewording that
-shares few words gets through, and costs one wasted experiment.
+shares few words is caught by place instead: each idea names the lines it would change, and an agent
+gets its best idea whose lines nobody else is changing. That also leaves the tournament changes it can
+merge. When every idea overlaps, the one that overlaps least is used.
 
 **Roles.** Every second agent is told to look where the others are not. The rest refine.
 
@@ -94,10 +96,11 @@ file where every change touches the same lines and few grafts will merge.
 on stdin, `AUTORESEARCH_PHASE` is `propose` or `edit`, and the last stdout line is JSON:
 
 ```json
-{"hypotheses": ["best idea", "second idea"], "cost_usd": 0.04}
+{"hypotheses": [{"change": "Cut the opening line", "why": "...", "file": "draft.md", "first_line": 3, "last_line": 3}], "cost_usd": 0.04}
 {"notes": "what changed", "cost_usd": 0.11}
 ```
 
+A hypothesis may also be a plain string; then nothing keeps two agents off the same lines.
 The runner and the tournament apply as usual. The guard hook and the missing shell do not: they
 are Claude Code features, so give that agent its own limits. Report `cost_usd` honestly, because
 the cap counts it.

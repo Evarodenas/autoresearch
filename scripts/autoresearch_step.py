@@ -160,8 +160,12 @@ class Board:
             return slot, None
 
     def claim(self, slot, hypotheses):
-        """Atomically take the first hypothesis that nobody holds or has settled. An idea that
-        twice ended without a measurement is dropped too."""
+        """Atomically take the first hypothesis that nobody holds or has settled, preferring one
+        whose lines no other agent is changing: two edits to one passage are usually one idea in
+        other words, and only one of them survives the merge. If every idea overlaps, the one that
+        overlaps least wins. An idea that twice ended without a measurement is dropped too.
+
+        `hypotheses` are strings, or dicts from `located`. Returns the hypothesis text or None."""
         with self.lock():
             now, events = time.time(), self.events()
             lost = self.lost(events)
@@ -174,12 +178,26 @@ class Board:
                     settled.append(s["hypothesis"])
                 else:
                     unsettled.append(s["hypothesis"])
-            for hypothesis in hypotheses:
+            occupied = self.occupied(slot, events)
+            free = []
+            for idea in hypotheses:
+                idea = {"hypothesis": idea, "lines": []} if isinstance(idea, str) else idea
+                hypothesis, lines = idea["hypothesis"], idea["lines"]
                 failures = sum(same_idea(hypothesis, other) for other in unsettled)
                 if failures < 2 and not any(same_idea(hypothesis, other) for other in settled):
-                    self._append("claim", slot=slot, hypothesis=hypothesis)
-                    return hypothesis
-        return None
+                    free.append((len(occupied.intersection(lines)) / max(len(lines), 1), idea))
+            if not free:
+                return None
+            _, best = min(free, key=lambda pair: pair[0])  # the first of equals: ideas are ranked
+            self._append("claim", slot=slot, hypothesis=best["hypothesis"], lines=best["lines"])
+            return best["hypothesis"]
+
+    def occupied(self, slot, events):
+        """Lines that other agents are changing, or have changed and not merged yet."""
+        merged = max((e["at"] for e in events if e["event"] == "tournament"), default=0)
+        slots = self.slots(events)
+        return {line for s in slots.values() if s["agent"] != slots[slot]["agent"]
+                and s["at"] > merged and s["outcome"] in (None, "keep") for line in s.get("lines", [])}
 
     @staticmethod
     def lost(events):
@@ -205,7 +223,7 @@ class Board:
             if not s.get("hypothesis"):
                 continue
             if s.get("head") in lost and s["outcome"] == "keep":
-                lines.append(f"- worked on another branch but did not merge, worth redoing: {s['hypothesis']}")
+                lines.append(f"- worked on another branch but did not merge, redo it if the files still lack it: {s['hypothesis']}")
             elif s["outcome"] in SETTLED:
                 delta = s.get("delta")
                 lines.append(f"- {s['outcome']}{f' ({delta})' if delta else ''}: {s['hypothesis']}")
@@ -243,19 +261,29 @@ Metric: {metric} ({direction}). {reads_as}
 {role}
 
 Read the files, then propose {n} hypotheses, best first. Each is ONE conceptual change, specific
-enough to be proved wrong, naming the change and why it should move the metric. Never repeat or
-reword anything listed as tried or in progress. Do not edit anything yet."""
+enough to be proved wrong. `change` names it in at most 15 words. `why` says how it moves the metric
+and what result would prove it wrong. `file`, `first_line` and `last_line` are the lines it would
+change, as they are now. Other agents are answering this same question right now, so spread out: no
+two of your hypotheses may change the same passage. Never repeat or reword anything listed as tried
+or in progress. Do not edit anything yet."""
 
 EDIT = """Implement exactly this hypothesis and nothing else:
 
 {hypothesis}
+{why}
 
 Edit only: {auto}. Make the change real: never special-case the metric. Do not measure or commit;
 the harness does both when you finish. Reply with one sentence on what you changed."""
 
 SCHEMA = {
     "type": "object",
-    "properties": {"hypotheses": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+    "properties": {"hypotheses": {"type": "array", "minItems": 1, "items": {
+        "type": "object",
+        "properties": {
+            "change": {"type": "string"}, "why": {"type": "string"}, "file": {"type": "string"},
+            "first_line": {"type": "integer"}, "last_line": {"type": "integer"}},
+        "required": ["change", "why", "file", "first_line", "last_line"],
+    }}},
     "required": ["hypotheses"],
 }
 
@@ -321,7 +349,8 @@ class ClaudeAgent:
 class CommandAgent:
     """Any other runtime: a command that reads the prompt on stdin, runs in the workdir with
     AUTORESEARCH_PHASE=propose|edit, and prints one JSON line:
-    {"hypotheses": [...]} or {"notes": "..."}, plus "cost_usd"."""
+    {"hypotheses": [...]} or {"notes": "..."}, plus "cost_usd". A hypothesis is a string, or an
+    object as in SCHEMA, which also keeps agents off each other's lines."""
 
     def __init__(self, command, workdir, timeout):
         self.command, self.workdir, self.timeout = shlex.split(command), workdir, timeout
@@ -358,6 +387,22 @@ def results(workdir):
         return []
     with open(path, newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f, delimiter="\t"))
+
+
+def located(idea, workdir):
+    """A proposal with its line numbers turned into the text of those lines, because the numbers
+    stop matching between agents after the first keep. One line of margin on each side: git
+    cannot merge edits to neighbouring lines."""
+    if isinstance(idea, str):
+        return {"hypothesis": idea, "why": "", "lines": []}
+    lines = []
+    with contextlib.suppress(KeyError, OSError, TypeError, ValueError):
+        file = Path(workdir, idea["file"]).resolve().relative_to(Path(workdir).resolve())
+        text = Path(workdir, file).read_text(encoding="utf-8").splitlines()
+        span = text[max(idea["first_line"] - 2, 0):idea["last_line"] + 1]
+        # skip lines such as "}" that say nothing about where they are
+        lines = [f"{file}: {ln.strip()}" for ln in span if len(re.findall(r"\w", ln)) > 3]
+    return {"hypothesis": " ".join(idea["change"].split()), "why": idea.get("why", ""), "lines": lines}
 
 
 def program_body(path):
@@ -397,16 +442,19 @@ def run_step(workdir, program, board, agent, name="solo", role="refine", reserve
 
         if not hypotheses:
             raise AgentError("the agent proposed nothing")
-        hypothesis = board.claim(slot, hypotheses)
+        ideas = [located(h, workdir) for h in hypotheses]
+        hypothesis = board.claim(slot, ideas)
         if not hypothesis:
             end["outcome"] = "duplicate"
             return OK, end
         end["hypothesis"] = hypothesis
 
+        why = next(i["why"] for i in ideas if i["hypothesis"] == hypothesis)
+
         left = reserve_usd - end["cost_usd"]
         if left <= 0:
             raise AgentError("step budget spent before the edit")
-        notes, cost = agent.edit(EDIT.format(hypothesis=hypothesis, auto=auto), left)
+        notes, cost = agent.edit(EDIT.format(hypothesis=hypothesis, why=why, auto=auto), left)
         end["cost_usd"] += cost
 
         code = evaluate(workdir, board, contract, hypothesis, notes, end, exclusive, runner_path)

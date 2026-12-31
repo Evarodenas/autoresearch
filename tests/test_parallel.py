@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RUNNER = os.environ.get("AUTORESEARCH_RUNNER", str(ROOT / "scripts" / "autoresearch_runner.py"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from autoresearch_step import Board, same_idea  # noqa: E402
+from autoresearch_step import Board, located, same_idea  # noqa: E402
 
 STOPS = {"max_iterations": 1000, "max_cost_usd": 1000}
 
@@ -178,8 +178,33 @@ class TestBoard(TempCase):
         board.add("end", slot=slot, outcome="keep", cost_usd=0, head="abc")
         self.assertIsNone(board.claim(board.begin("a2", 0, STOPS)[0], ["try it"]))
         board.add("tournament", conflicts=["abc"])
-        self.assertIn("worth redoing: try it", board.digest())
+        self.assertIn("still lack it: try it", board.digest())
         self.assertEqual(board.claim(board.begin("a3", 0, STOPS)[0], ["try it"]), "try it")
+
+    def test_agents_are_kept_off_each_others_lines(self):
+        board = Board(self.tmp)
+        begin = lambda agent: board.begin(agent, 0, STOPS)[0]  # noqa: E731
+        idea = lambda text, *lines: {"hypothesis": text, "lines": list(lines)}  # noqa: E731
+        opening = idea("Trim the opener", "a", "b")
+        # the same thought in words that share nothing, then a worse idea about another passage
+        ideas = [idea("Start with a concrete fact", "b", "c"), idea("Vary sentence length", "x", "y")]
+        one = begin("a1")
+        self.assertEqual(board.claim(one, [opening]), "Trim the opener")
+        two = begin("a2")
+        self.assertEqual(board.claim(two, ideas), "Vary sentence length")
+        # its own lines are free to an agent; when all ideas overlap the least overlap wins
+        board.add("end", slot=one, outcome="keep", cost_usd=0, head="1")
+        self.assertEqual(board.claim(begin("a1"), [idea("Sharpen it", "a")]), "Sharpen it")
+        self.assertEqual(board.claim(begin("a3"), [idea("P", "a", "x"), idea("Q", "b", "q", "r")]), "Q")
+        # a merged round frees every line
+        board.add("tournament", conflicts=[])
+        self.assertEqual(board.claim(begin("a4"), ideas), "Start with a concrete fact")
+
+    def test_line_numbers_become_text(self):
+        Path(self.tmp, "f.py").write_text("one = 1\ntwo = 2\n}\nthree = 3\nfour = 4\nfive = 5\n")
+        idea = {"change": "c", "why": "w", "file": "f.py", "first_line": 3, "last_line": 4}
+        self.assertEqual(located(idea, self.tmp)["lines"], ["f.py: two = 2", "f.py: three = 3", "f.py: four = 4"])
+        self.assertEqual(located({**idea, "file": "gone.py"}, self.tmp)["lines"], [])
 
     def test_a_dead_agents_claim_expires(self):
         board = Board(self.tmp, lease_s=0.05)
@@ -214,6 +239,20 @@ class TestOrchestrator(TempCase):
         packet = (repo.org / "packet.md").read_text()
         self.assertIn("score: 0 -> 8", packet)
         self.assertEqual(len((repo.org / "results.tsv").read_text().splitlines()), len(slots) + 1)
+
+    def test_same_first_idea_in_other_words_still_merges_from_every_agent(self):
+        # What four real agents did: all led with one passage, reworded, and three were thrown away.
+        repo = Repo(self.tmp, max_iterations=4)
+        repo.agent.write_text(repo.agent.read_text().replace(
+            'ideas = [f"set knob{k} to {v}" for v in (1, 2, 3) for k in range(8)]',
+            """words = os.urandom(8).hex()
+    where = [(k, k * 4 + 1) for k in range(8)]
+    ideas = [dict(change=f"set knob{k} to 3", why=words, file="target.txt", first_line=n, last_line=n)
+             for k, n in where]
+    ideas[0]["change"] = f"{words} set knob0 to 3" """))
+        done = repo.run()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(repo.score(), 4, done.stdout)
 
     def test_iteration_cap_covers_the_whole_org(self):
         repo = Repo(self.tmp, max_iterations=6)
